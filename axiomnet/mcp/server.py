@@ -1,0 +1,161 @@
+"""Lightweight MCP stdio server exposing AxiomNet formal verification to AI coding agents."""
+
+from __future__ import annotations
+
+import json
+import sys
+from dataclasses import asdict
+from typing import Any, Dict, List
+
+from axiomnet.benchmarks import get_benchmark, load_benchmarks
+from axiomnet.validator.forward import run_simulated_epoch
+from axiomnet.verifier.lean_kernel import verify_lean_submission
+from axiomnet.verifier.mutator import mutate_theorem
+
+TOOLS_SCHEMA: List[Dict[str, Any]] = [
+    {
+        "name": "list_invariants",
+        "description": "List built-in DeFi and Bittensor protocol Lean 4 invariants available in AxiomNet.",
+        "inputSchema": {"type": "object", "properties": {}, "required": []},
+    },
+    {
+        "name": "verify_lean_proof",
+        "description": "Run zero-trust Lean 4 verification (`sorryAx`/axiom sanitizer + compiler check) on a Lean proof.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "proof_code": {"type": "string", "description": "Complete Lean 4 theorem and proof source."},
+                "max_compile_ms": {"type": "integer", "default": 3000},
+            },
+            "required": ["proof_code"],
+        },
+    },
+    {
+        "name": "mutate_theorem",
+        "description": "Apply deterministic isomorphic mutation to a benchmark theorem for anti-contamination testing.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "theorem_id": {"type": "string"},
+                "epoch": {"type": "integer", "default": 1},
+            },
+            "required": ["theorem_id"],
+        },
+    },
+    {
+        "name": "run_subnet_epoch_sim",
+        "description": "Simulate a complete 4-miner AxiomNet Commit-Reveal validation epoch and return Yuma weights.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "theorem_id": {"type": "string", "default": "erc4626_solvency"},
+                "epoch": {"type": "integer", "default": 1},
+                "mutate": {"type": "boolean", "default": True},
+            },
+            "required": [],
+        },
+    },
+]
+
+
+def _execute_tool(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+    if name == "list_invariants":
+        return {
+            "invariants": [
+                {"id": b.id, "title": b.title, "category": b.category, "difficulty": b.difficulty}
+                for b in load_benchmarks()
+            ]
+        }
+
+    if name == "verify_lean_proof":
+        res = verify_lean_submission(
+            proof_code=str(arguments["proof_code"]),
+            max_compile_ms=int(arguments.get("max_compile_ms", 3000)),
+        )
+        return asdict(res)
+
+    if name == "mutate_theorem":
+        bench = get_benchmark(str(arguments["theorem_id"]))
+        mutated = mutate_theorem(bench.id, bench.lean_statement, epoch=int(arguments.get("epoch", 1)))
+        return asdict(mutated)
+
+    if name == "run_subnet_epoch_sim":
+        report = run_simulated_epoch(
+            theorem_id=str(arguments.get("theorem_id", "erc4626_solvency")),
+            epoch=int(arguments.get("epoch", 1)),
+            mutate=bool(arguments.get("mutate", True)),
+        )
+        return asdict(report)
+
+    raise ValueError(f"Unknown MCP tool: {name}")
+
+
+def handle_mcp_request(request: Dict[str, Any]) -> Dict[str, Any]:
+    """Process one JSON-RPC 2.0 MCP request payload and return a structured response."""
+    req_id = request.get("id")
+    method = request.get("method")
+    params = request.get("params") or {}
+
+    if method == "initialize":
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "protocolVersion": "2024-11-05",
+                "serverInfo": {"name": "axiomnet-mcp", "version": "0.1.0"},
+                "capabilities": {"tools": {}},
+            },
+        }
+
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS_SCHEMA}}
+
+    if method == "tools/call":
+        tool_name = params.get("name", "")
+        arguments = params.get("arguments") or {}
+        try:
+            payload = _execute_tool(tool_name, arguments)
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": json.dumps(payload, indent=2, ensure_ascii=False)}],
+                    "isError": False,
+                },
+            }
+        except Exception as exc:
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": f"Error: {exc}"}],
+                    "isError": True,
+                },
+            }
+
+    return {
+        "jsonrpc": "2.0",
+        "id": req_id,
+        "error": {"code": -32601, "message": f"Method not found: {method}"},
+    }
+
+
+def main() -> None:
+    """Run line-delimited JSON-RPC MCP server over stdio."""
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+            if "id" not in req:
+                continue  # Ignore JSON-RPC notifications (e.g., notifications/initialized)
+            resp = handle_mcp_request(req)
+        except Exception as exc:
+            resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(exc)}}
+        sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    main()

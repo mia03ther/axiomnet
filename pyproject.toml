@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "axiomnet"
+version = "0.1.0"
+description = "AxiomNet: Decentralized AI & Lean 4 Formal Verification Subnet on Bittensor"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn>=0.32.0",
+    "pydantic>=2.9.0",
+    "httpx>=0.27.0",
+]
+
+[project.optional-dependencies]
+bittensor = [
+    "bittensor>=8.0.0",
+    "numpy>=1.26.0",
+]
+dev = [
+    "pytest>=8.3.0",
+]
+
+[project.scripts]
+axiomnet-api = "axiomnet.api.server:main"
+axiomnet-mcp = "axiomnet.mcp.server:main"
+
+[tool.setuptools.packages.find]
+include = ["axiomnet*"]

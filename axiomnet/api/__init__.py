@@ -1,0 +1,1 @@
+"""FastAPI server for the AxiomNet Live Proof Arena interactive web MVP."""

@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+.ruff_cache/
+
+# Node / Build
+node_modules/
+dist/
+build/
+
+# Lean 4
+.lake/
+
+# Bittensor / Secrets
+*.env
+.env.*
+wallets/
+*.json.secret
+*.pem
+*.key
+
+# IDE & OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

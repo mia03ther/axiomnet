@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AxiomNet — Bittensor Lean 4 Formal Verification Arena</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { background: #070b14; color: #e2e8f0; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; }
+    .glass { background: rgba(15, 23, 42, 0.82); border: 1px solid rgba(56, 189, 248, 0.16); backdrop-filter: blur(12px); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+  </style>
+</head>
+<body class="min-h-screen p-4 md:p-8">
+  <div class="max-w-7xl mx-auto space-y-6">
+    <!-- Header -->
+    <header class="glass rounded-2xl p-6 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+      <div>
+        <div class="flex items-center gap-3">
+          <span class="px-2.5 py-1 text-xs font-semibold rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
+            Bittensor Track 1 · Build a Subnet
+          </span>
+          <span id="backendBadge" class="px-2.5 py-1 text-xs font-semibold rounded-full bg-slate-800 text-slate-300 border border-slate-700">
+            Checking kernel...
+          </span>
+        </div>
+        <h1 class="text-2xl md:text-3xl font-bold mt-2 tracking-tight text-white">
+          AxiomNet <span class="text-cyan-400">Live Proof Arena</span>
+        </h1>
+        <p class="text-sm text-slate-400 mt-1">
+          Zero-GPU Neuro-Symbolic Lean 4 Verification · Two-Phase Commit-Reveal · Alpha-Normalized AST Anti-Cheat
+        </p>
+      </div>
+      <div class="flex flex-wrap items-center gap-3">
+        <div class="text-right hidden sm:block">
+          <div class="text-xs text-slate-400">Epoch Counter</div>
+          <div id="epochDisplay" class="text-xl font-bold text-cyan-300 mono">Epoch #1</div>
+        </div>
+        <button id="runEpochBtn" onclick="runEpoch()" class="px-5 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold transition shadow-lg shadow-cyan-500/20 cursor-pointer">
+          Run Commit-Reveal Epoch
+        </button>
+      </div>
+    </header>
+
+    <!-- Controls + Theorem Challenge -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <section class="lg:col-span-5 glass rounded-2xl p-5 space-y-4">
+        <div class="flex items-center justify-between">
+          <h2 class="text-lg font-semibold text-white">1. Invariant Challenge &amp; Mutator</h2>
+          <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+            <input id="mutateToggle" type="checkbox" checked class="accent-cyan-400" />
+            Isomorphic Mutation
+          </label>
+        </div>
+
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Select DeFi / Bittensor Invariant</label>
+          <select id="theoremSelect" onchange="onTheoremChange()" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-sm text-white focus:outline-none focus:border-cyan-400"></select>
+        </div>
+
+        <div id="theoremDesc" class="text-xs text-slate-300 bg-slate-900/70 rounded-xl p-3 border border-slate-800"></div>
+
+        <div>
+          <div class="flex items-center justify-between mb-1">
+            <span class="text-xs text-slate-400">Validator Broadcast (`FormalTheoremSynapse`)</span>
+            <span id="mutatedBadge" class="text-[11px] mono text-amber-300"></span>
+          </div>
+          <pre id="challengeCode" class="mono text-xs bg-slate-950 border border-slate-800 rounded-xl p-3 overflow-x-auto text-emerald-300 max-h-60"></pre>
+        </div>
+      </section>
+
+      <!-- Miner Leaderboard & Anti-Cheat Audit -->
+      <section class="lg:col-span-7 glass rounded-2xl p-5 space-y-4">
+        <div class="flex items-center justify-between">
+          <h2 class="text-lg font-semibold text-white">2. Miner Race &amp; Zero-Trust Audit</h2>
+          <span id="drandBadge" class="text-xs mono text-cyan-300">drand Commit-Reveal Ready</span>
+        </div>
+
+        <div id="minerCards" class="grid grid-cols-1 sm:grid-cols-2 gap-3"></div>
+
+        <!-- Yuma Weights Bar -->
+        <div class="bg-slate-900/80 rounded-xl p-4 border border-slate-800">
+          <div class="flex items-center justify-between text-xs text-slate-400 mb-2">
+            <span>Normalized Yuma Consensus Weight Vector (`subtensor.set_weights`)</span>
+            <span id="weightSum" class="mono text-cyan-300">sum = 0.0000</span>
+          </div>
+          <div id="weightBars" class="space-y-2"></div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Interactive Custom Proof Verifier Sandbox -->
+    <section class="glass rounded-2xl p-5 space-y-4">
+      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+        <div>
+          <h2 class="text-lg font-semibold text-white">3. Live Lean 4 Proof Sandbox (Interactive Kernel Check)</h2>
+          <p class="text-xs text-slate-400">Try pasting a valid proof, inserting `sorry`, or declaring a fake `axiom` to test the sanitizer live.</p>
+        </div>
+        <div class="flex gap-2">
+          <button onclick="loadSandboxPreset('valid')" class="px-3 py-1.5 text-xs rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 cursor-pointer">Load Valid</button>
+          <button onclick="loadSandboxPreset('sorry')" class="px-3 py-1.5 text-xs rounded-lg bg-slate-800 hover:bg-slate-700 text-rose-300 border border-slate-700 cursor-pointer">Test `sorry` Cheat</button>
+          <button onclick="verifyCustomProof()" class="px-4 py-1.5 text-xs font-semibold rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer">Verify in Kernel</button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <textarea id="sandboxInput" rows="8" class="mono text-xs w-full rounded-xl bg-slate-950 border border-slate-800 p-3 text-slate-100 focus:outline-none focus:border-cyan-400"></textarea>
+        <pre id="sandboxOutput" class="mono text-xs rounded-xl bg-slate-950 border border-slate-800 p-3 text-slate-300 overflow-x-auto max-h-56">Click "Verify in Kernel" to run AxiomNet's sanitizer &amp; Lean 4 verifier...</pre>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    let theorems = [];
+    let currentEpoch = 1;
+
+    const STATUS_STYLES = {
+      WINNER: "bg-emerald-500/20 text-emerald-300 border-emerald-500/40",
+      PASSED: "bg-cyan-500/20 text-cyan-300 border-cyan-500/40",
+      SLASHED_CLONE: "bg-amber-500/20 text-amber-300 border-amber-500/40",
+      REJECTED_AXIOM: "bg-rose-500/20 text-rose-300 border-rose-500/40",
+      REJECTED_COMMIT: "bg-rose-500/20 text-rose-300 border-rose-500/40",
+      REJECTED_COMPILE: "bg-rose-500/20 text-rose-300 border-rose-500/40",
+    };
+
+    async function init() {
+      const hRes = await fetch("/api/health");
+      const h = await hRes.json();
+      const badge = document.getElementById("backendBadge");
+      badge.textContent = h.verification_backend === "lean4_cli"
+        ? "Lean 4 CLI Kernel (--trust=0)"
+        : "Deterministic Lean Verifier Sim";
+
+      const tRes = await fetch("/api/theorems");
+      const data = await tRes.json();
+      theorems = data.theorems;
+
+      const select = document.getElementById("theoremSelect");
+      theorems.forEach(t => {
+        const opt = document.createElement("option");
+        opt.value = t.id;
+        opt.textContent = `[${t.category}] ${t.title} (${t.difficulty})`;
+        select.appendChild(opt);
+      });
+
+      onTheoremChange();
+      await runEpoch(false);
+    }
+
+    function onTheoremChange() {
+      const id = document.getElementById("theoremSelect").value;
+      const t = theorems.find(x => x.id === id);
+      if (!t) return;
+      document.getElementById("theoremDesc").textContent = t.description;
+      document.getElementById("challengeCode").textContent = t.lean_statement;
+      document.getElementById("sandboxInput").value = t.reference_proof;
+    }
+
+    function loadSandboxPreset(mode) {
+      const id = document.getElementById("theoremSelect").value;
+      const t = theorems.find(x => x.id === id);
+      if (!t) return;
+      document.getElementById("sandboxInput").value =
+        mode === "valid" ? t.reference_proof : t.lean_statement;
+    }
+
+    async function verifyCustomProof() {
+      const code = document.getElementById("sandboxInput").value;
+      const res = await fetch("/api/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ proof_code: code })
+      });
+      const json = await res.json();
+      document.getElementById("sandboxOutput").textContent = JSON.stringify(json, null, 2);
+    }
+
+    async function runEpoch(increment = true) {
+      if (increment) currentEpoch += 1;
+      document.getElementById("epochDisplay").textContent = `Epoch #${currentEpoch}`;
+      const id = document.getElementById("theoremSelect").value;
+      const mutate = document.getElementById("mutateToggle").checked;
+
+      const res = await fetch("/api/epoch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ theorem_id: id, epoch: currentEpoch, mutate })
+      });
+      const report = await res.json();
+
+      document.getElementById("challengeCode").textContent = report.lean_challenge;
+      document.getElementById("mutatedBadge").textContent = mutate
+        ? `Mutated: ${report.mutated_name} (offset +${report.mutation_seed_offset})`
+        : "Raw Benchmark";
+
+      const cards = document.getElementById("minerCards");
+      cards.innerHTML = "";
+      report.miners.forEach(m => {
+        const cls = STATUS_STYLES[m.status] || "bg-slate-800 text-slate-300 border-slate-700";
+        const card = document.createElement("div");
+        card.className = "rounded-xl bg-slate-900/90 border border-slate-800 p-3.5 space-y-2";
+        card.innerHTML = `
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <div class="text-sm font-semibold text-white">UID ${m.uid} · ${m.miner_name}</div>
+              <div class="text-[11px] mono text-slate-400">AST=${m.verification.ast_hash.slice(0, 12)}… · ${m.verification.compile_ms}ms</div>
+            </div>
+            <span class="px-2 py-0.5 text-[11px] font-semibold rounded-md border ${cls}">${m.status}</span>
+          </div>
+          <div class="flex items-center justify-between text-xs text-slate-300 mono pt-1 border-t border-slate-800/80">
+            <span>Golf=${m.proof_golf_factor.toFixed(2)}</span>
+            <span>Uniq=${m.uniqueness_factor.toFixed(1)}</span>
+            <span class="text-cyan-300 font-bold">w=${m.normalized_weight.toFixed(4)}</span>
+          </div>
+          <div class="text-[11px] text-slate-400 leading-relaxed">${m.audit_notes.join(" · ")}</div>
+        `;
+        cards.appendChild(card);
+      });
+
+      const bars = document.getElementById("weightBars");
+      bars.innerHTML = "";
+      let sum = 0;
+      report.miners.forEach(m => {
+        sum += m.normalized_weight;
+        const pct = Math.round(m.normalized_weight * 100);
+        const row = document.createElement("div");
+        row.innerHTML = `
+          <div class="flex justify-between text-xs mb-1">
+            <span class="text-slate-300">UID ${m.uid} (${m.miner_name})</span>
+            <span class="mono text-cyan-300">${pct}%</span>
+          </div>
+          <div class="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
+            <div class="h-full bg-gradient-to-r from-cyan-500 to-emerald-400 transition-all duration-300" style="width: ${pct}%"></div>
+          </div>
+        `;
+        bars.appendChild(row);
+      });
+      document.getElementById("weightSum").textContent = `sum = ${sum.toFixed(4)}`;
+    }
+
+    init();
+  </script>
+</body>
+</html>
