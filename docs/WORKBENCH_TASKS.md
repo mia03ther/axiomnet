@@ -7,7 +7,7 @@
 
 | 任务 ID | 模块 | 建议负责人 | 优先级 | 交付物标准（Definition of Done） | 截止日期 | 当前状态 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **T1** | 仓库骨架与内核雏形 | 全员对齐 | **P0** | Push 初始工程至 `mia03ther/namespace`，CI 全绿（`pytest` + `lean4` 验证脚本就绪） | **12 月 11 日** | 已完成初版 |
+| **T1** | 仓库骨架与内核雏形 | 全员对齐 | **P0** | Push 初始工程至 `mia03ther/axiomnet`，CI 全绿（`pytest` + `lean4` 验证脚本就绪） | **12 月 11 日** | 已完成初版 |
 | **T2** | Lean 4 真机环境与扩展题库 | `@purple sun` + `@打印打印` | **P0** | 安装 `elan / lean4`，在 `benchmarks/theorems/` 扩充至 15+ 道 DeFi（ERC-4626/AMM/Bridge）与 Subtensor 定理并全部 `--trust=0` 通过 | **12 月 18 日** | 待认领 |
 | **T3** | Bittensor Testnet 部署与 `NetUID` | `@purple sun` | **P0** | 基于 `subtensor` 领水、创建 Testnet Subnet 获取真实 `NetUID`，在云服务器跑通 `neurons/validator.py` 与 `neurons/miner.py` 双向发包及 `set_weights` 上链 | **12 月 24 日** | 待认领 |
 | **T4** | 矿工证明搜索算法升级 | `@MIA_Ether` | **P0** | 完善 `axiomnet/miner/prover.py`：接入免费/低价 LLM API + 多轮 Lean 报错自修复 + MCTS/BFS 多策略分支求解复杂命题 | **12 月 28 日** | 待认领 |

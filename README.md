@@ -1,6 +1,6 @@
 # AxiomNet — AI x Lean 4 Formal Verification Subnet on Bittensor
 
-[![AxiomNet CI](https://github.com/mia03ther/namespace/actions/workflows/ci.yml/badge.svg)](https://github.com/mia03ther/namespace/actions/workflows/ci.yml)
+[![AxiomNet CI](https://github.com/mia03ther/axiomnet/actions/workflows/ci.yml/badge.svg)](https://github.com/mia03ther/axiomnet/actions/workflows/ci.yml)
 ![Track](https://img.shields.io/badge/2026_Bittensor_Global_Hackathon-Track_1:_Build_a_Subnet-06b6d4)
 ![Verification](https://img.shields.io/badge/Verifier-Lean_4_Kernel_(--trust=0)-10b981)
 ![Hardware](https://img.shields.io/badge/GPU_Required-Zero_(CPU_Only)-8b5cf6)
