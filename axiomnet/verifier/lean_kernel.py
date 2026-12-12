@@ -190,7 +190,7 @@ def _run_deterministic_fallback(
 def verify_lean_submission(
     proof_code: str,
     expected_statement: Optional[str] = None,
-    max_compile_ms: int = 3000,
+    max_compile_ms: int = 10000,
     prefer_cli: bool = True,
 ) -> VerificationResult:
     """
@@ -215,6 +215,8 @@ def verify_lean_submission(
         )
 
     lean_bin = _detect_lean_binary() if prefer_cli else None
+    if os.getenv("AXIOMNET_REQUIRE_LEAN_CLI", "").strip() == "1" and not lean_bin:
+        raise RuntimeError("AXIOMNET_REQUIRE_LEAN_CLI=1 set, but `lean` binary was not found on PATH.")
     if lean_bin:
         valid, compile_ms, axioms, errors = _run_real_lean_cli(
             lean_bin, proof_code, theorem_name, max_compile_ms

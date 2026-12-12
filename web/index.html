@@ -3,115 +3,254 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AxiomNet — Bittensor Lean 4 Formal Verification Arena</title>
+  <title>AxiomNet Control Room — Bittensor Lean 4 Formal Verification Subnet</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <style>
-    body { background: #070b14; color: #e2e8f0; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; }
-    .glass { background: rgba(15, 23, 42, 0.82); border: 1px solid rgba(56, 189, 248, 0.16); backdrop-filter: blur(12px); }
+    body {
+      background: radial-gradient(circle at 15% 10%, rgba(6, 182, 212, 0.12), transparent 36%),
+                  radial-gradient(circle at 85% 0%, rgba(16, 185, 129, 0.10), transparent 32%),
+                  #070b14;
+      color: #e2e8f0;
+      font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+    }
+    .glass { background: rgba(15, 23, 42, 0.84); border: 1px solid rgba(56, 189, 248, 0.16); backdrop-filter: blur(12px); }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .tab-btn.active { background: rgba(6, 182, 212, 0.20); color: #67e8f9; border-color: rgba(6, 182, 212, 0.55); }
   </style>
 </head>
 <body class="min-h-screen p-4 md:p-8">
   <div class="max-w-7xl mx-auto space-y-6">
-    <!-- Header -->
-    <header class="glass rounded-2xl p-6 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+    <!-- Top Banner -->
+    <header class="glass rounded-2xl p-6 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
       <div>
-        <div class="flex items-center gap-3">
+        <div class="flex flex-wrap items-center gap-2">
           <span class="px-2.5 py-1 text-xs font-semibold rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
-            Bittensor Track 1 · Build a Subnet
+            2026 Bittensor Global Hackathon · Track 1: Build a Subnet
           </span>
           <span id="backendBadge" class="px-2.5 py-1 text-xs font-semibold rounded-full bg-slate-800 text-slate-300 border border-slate-700">
             Checking kernel...
           </span>
+          <span id="benchCountBadge" class="px-2.5 py-1 text-xs font-semibold rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+            15 Invariants + Disproofs
+          </span>
         </div>
         <h1 class="text-2xl md:text-3xl font-bold mt-2 tracking-tight text-white">
-          AxiomNet <span class="text-cyan-400">Live Proof Arena</span>
+          AxiomNet <span class="text-cyan-400">Formal Verification Control Room</span>
         </h1>
         <p class="text-sm text-slate-400 mt-1">
-          Zero-GPU Neuro-Symbolic Lean 4 Verification · Two-Phase Commit-Reveal · Alpha-Normalized AST Anti-Cheat
+          Zero-GPU Lean 4 (`--trust=0`) · Commit-Reveal &amp; Alpha-AST Anti-Cheat · Solidity CI Gate · dTAO Flywheel
         </p>
       </div>
       <div class="flex flex-wrap items-center gap-3">
         <div class="text-right hidden sm:block">
-          <div class="text-xs text-slate-400">Epoch Counter</div>
+          <div class="text-xs text-slate-400">Active Epoch</div>
           <div id="epochDisplay" class="text-xl font-bold text-cyan-300 mono">Epoch #1</div>
         </div>
-        <button id="runEpochBtn" onclick="runEpoch()" class="px-5 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold transition shadow-lg shadow-cyan-500/20 cursor-pointer">
+        <button onclick="switchTab('arena'); runEpoch(true);" class="px-5 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold transition shadow-lg shadow-cyan-500/20 cursor-pointer">
           Run Commit-Reveal Epoch
         </button>
       </div>
     </header>
 
-    <!-- Controls + Theorem Challenge -->
-    <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-      <section class="lg:col-span-5 glass rounded-2xl p-5 space-y-4">
-        <div class="flex items-center justify-between">
-          <h2 class="text-lg font-semibold text-white">1. Invariant Challenge &amp; Mutator</h2>
-          <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-            <input id="mutateToggle" type="checkbox" checked class="accent-cyan-400" />
-            Isomorphic Mutation
-          </label>
-        </div>
+    <!-- Navigation Tabs -->
+    <nav class="flex flex-wrap gap-2">
+      <button id="tab-btn-arena" onclick="switchTab('arena')" class="tab-btn active px-4 py-2 text-sm font-medium rounded-xl border border-slate-700 bg-slate-900/70 text-slate-300 cursor-pointer transition">
+        1. Live Proof Arena (15 Benchmarks)
+      </button>
+      <button id="tab-btn-solidity" onclick="switchTab('solidity')" class="tab-btn px-4 py-2 text-sm font-medium rounded-xl border border-slate-700 bg-slate-900/70 text-slate-300 cursor-pointer transition">
+        2. Solidity → Lean 4 CI Gate &amp; Certificate
+      </button>
+      <button id="tab-btn-stress" onclick="switchTab('stress')" class="tab-btn px-4 py-2 text-sm font-medium rounded-xl border border-slate-700 bg-slate-900/70 text-slate-300 cursor-pointer transition">
+        3. 20-Epoch Sybil &amp; drand Stress Lab
+      </button>
+      <button id="tab-btn-dtao" onclick="switchTab('dtao')" class="tab-btn px-4 py-2 text-sm font-medium rounded-xl border border-slate-700 bg-slate-900/70 text-slate-300 cursor-pointer transition">
+        4. dTAO Economics &amp; Testnet Hub
+      </button>
+    </nav>
 
-        <div>
-          <label class="block text-xs text-slate-400 mb-1">Select DeFi / Bittensor Invariant</label>
-          <select id="theoremSelect" onchange="onTheoremChange()" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-sm text-white focus:outline-none focus:border-cyan-400"></select>
-        </div>
-
-        <div id="theoremDesc" class="text-xs text-slate-300 bg-slate-900/70 rounded-xl p-3 border border-slate-800"></div>
-
-        <div>
-          <div class="flex items-center justify-between mb-1">
-            <span class="text-xs text-slate-400">Validator Broadcast (`FormalTheoremSynapse`)</span>
-            <span id="mutatedBadge" class="text-[11px] mono text-amber-300"></span>
+    <!-- ==================== TAB 1: LIVE PROOF ARENA ==================== -->
+    <div id="tab-arena" class="space-y-6">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <section class="lg:col-span-5 glass rounded-2xl p-5 space-y-4">
+          <div class="flex items-center justify-between">
+            <h2 class="text-lg font-semibold text-white">Invariant Challenge &amp; Mutator</h2>
+            <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+              <input id="mutateToggle" type="checkbox" checked class="accent-cyan-400" />
+              Isomorphic Mutation
+            </label>
           </div>
-          <pre id="challengeCode" class="mono text-xs bg-slate-950 border border-slate-800 rounded-xl p-3 overflow-x-auto text-emerald-300 max-h-60"></pre>
-        </div>
-      </section>
-
-      <!-- Miner Leaderboard & Anti-Cheat Audit -->
-      <section class="lg:col-span-7 glass rounded-2xl p-5 space-y-4">
-        <div class="flex items-center justify-between">
-          <h2 class="text-lg font-semibold text-white">2. Miner Race &amp; Zero-Trust Audit</h2>
-          <span id="drandBadge" class="text-xs mono text-cyan-300">drand Commit-Reveal Ready</span>
-        </div>
-
-        <div id="minerCards" class="grid grid-cols-1 sm:grid-cols-2 gap-3"></div>
-
-        <!-- Yuma Weights Bar -->
-        <div class="bg-slate-900/80 rounded-xl p-4 border border-slate-800">
-          <div class="flex items-center justify-between text-xs text-slate-400 mb-2">
-            <span>Normalized Yuma Consensus Weight Vector (`subtensor.set_weights`)</span>
-            <span id="weightSum" class="mono text-cyan-300">sum = 0.0000</span>
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Select DeFi, Bittensor, or Red-Team Disproof Invariant</label>
+            <select id="theoremSelect" onchange="onTheoremChange()" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-sm text-white focus:outline-none focus:border-cyan-400"></select>
           </div>
-          <div id="weightBars" class="space-y-2"></div>
+          <div id="theoremDesc" class="text-xs text-slate-300 bg-slate-900/70 rounded-xl p-3 border border-slate-800"></div>
+          <div>
+            <div class="flex items-center justify-between mb-1">
+              <span class="text-xs text-slate-400">Validator Broadcast (`FormalTheoremSynapse`)</span>
+              <span id="mutatedBadge" class="text-[11px] mono text-amber-300"></span>
+            </div>
+            <pre id="challengeCode" class="mono text-xs bg-slate-950 border border-slate-800 rounded-xl p-3 overflow-x-auto text-emerald-300 max-h-60"></pre>
+          </div>
+        </section>
+
+        <section class="lg:col-span-7 glass rounded-2xl p-5 space-y-4">
+          <div class="flex items-center justify-between">
+            <h2 class="text-lg font-semibold text-white">4-Miner Race &amp; Zero-Trust Audit</h2>
+            <span class="text-xs mono text-cyan-300">drand Timelocked Weights Ready</span>
+          </div>
+          <div id="minerCards" class="grid grid-cols-1 sm:grid-cols-2 gap-3"></div>
+          <div class="bg-slate-900/80 rounded-xl p-4 border border-slate-800">
+            <div class="flex items-center justify-between text-xs text-slate-400 mb-2">
+              <span>Normalized Yuma Consensus Weight Vector (`subtensor.set_weights`)</span>
+              <span id="weightSum" class="mono text-cyan-300">sum = 0.0000</span>
+            </div>
+            <div id="weightBars" class="space-y-2"></div>
+          </div>
+        </section>
+      </div>
+
+      <section class="glass rounded-2xl p-5 space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div>
+            <h2 class="text-lg font-semibold text-white">Interactive Lean 4 Kernel Sandbox</h2>
+            <p class="text-xs text-slate-400">Test valid proofs, `sorry` bypass attempts, or custom `axiom` attacks directly against AxiomNet.</p>
+          </div>
+          <div class="flex gap-2">
+            <button onclick="loadSandboxPreset('valid')" class="px-3 py-1.5 text-xs rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 cursor-pointer">Load Valid</button>
+            <button onclick="loadSandboxPreset('sorry')" class="px-3 py-1.5 text-xs rounded-lg bg-slate-800 hover:bg-slate-700 text-rose-300 border border-slate-700 cursor-pointer">Test `sorry` Cheat</button>
+            <button onclick="verifyCustomProof()" class="px-4 py-1.5 text-xs font-semibold rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer">Verify in Kernel</button>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <textarea id="sandboxInput" rows="8" class="mono text-xs w-full rounded-xl bg-slate-950 border border-slate-800 p-3 text-slate-100 focus:outline-none focus:border-cyan-400"></textarea>
+          <pre id="sandboxOutput" class="mono text-xs rounded-xl bg-slate-950 border border-slate-800 p-3 text-slate-300 overflow-x-auto max-h-56">Click "Verify in Kernel" to audit Lean 4 source...</pre>
         </div>
       </section>
     </div>
 
-    <!-- Interactive Custom Proof Verifier Sandbox -->
-    <section class="glass rounded-2xl p-5 space-y-4">
-      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-        <div>
-          <h2 class="text-lg font-semibold text-white">3. Live Lean 4 Proof Sandbox (Interactive Kernel Check)</h2>
-          <p class="text-xs text-slate-400">Try pasting a valid proof, inserting `sorry`, or declaring a fake `axiom` to test the sanitizer live.</p>
-        </div>
-        <div class="flex gap-2">
-          <button onclick="loadSandboxPreset('valid')" class="px-3 py-1.5 text-xs rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 cursor-pointer">Load Valid</button>
-          <button onclick="loadSandboxPreset('sorry')" class="px-3 py-1.5 text-xs rounded-lg bg-slate-800 hover:bg-slate-700 text-rose-300 border border-slate-700 cursor-pointer">Test `sorry` Cheat</button>
-          <button onclick="verifyCustomProof()" class="px-4 py-1.5 text-xs font-semibold rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer">Verify in Kernel</button>
-        </div>
-      </div>
+    <!-- ==================== TAB 2: SOLIDITY CI GATE ==================== -->
+    <div id="tab-solidity" class="hidden space-y-6">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <section class="lg:col-span-6 glass rounded-2xl p-5 space-y-4">
+          <div class="flex items-center justify-between">
+            <h2 class="text-lg font-semibold text-white">Solidity Smart Contract Input</h2>
+            <button onclick="runSolidityGate()" class="px-4 py-2 text-xs font-semibold rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 cursor-pointer">
+              Extract Lean 4 &amp; Certify
+            </button>
+          </div>
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Load DeFi Preset (Try `[BUG CATCH]` to see Red-Team Disproof!)</label>
+            <select id="solPresetSelect" onchange="onSolPresetChange()" class="w-full rounded-xl bg-slate-900 border border-slate-700 px-3 py-2 text-sm text-white"></select>
+          </div>
+          <textarea id="solCodeInput" rows="13" class="mono text-xs w-full rounded-xl bg-slate-950 border border-slate-800 p-3 text-amber-200 focus:outline-none focus:border-cyan-400"></textarea>
+        </section>
 
-      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <textarea id="sandboxInput" rows="8" class="mono text-xs w-full rounded-xl bg-slate-950 border border-slate-800 p-3 text-slate-100 focus:outline-none focus:border-cyan-400"></textarea>
-        <pre id="sandboxOutput" class="mono text-xs rounded-xl bg-slate-950 border border-slate-800 p-3 text-slate-300 overflow-x-auto max-h-56">Click "Verify in Kernel" to run AxiomNet's sanitizer &amp; Lean 4 verifier...</pre>
+        <section class="lg:col-span-6 glass rounded-2xl p-5 space-y-4">
+          <div class="flex items-center justify-between">
+            <h2 class="text-lg font-semibold text-white">Formal Verification Certificate</h2>
+            <span id="certVerdictBadge" class="px-2.5 py-1 text-xs font-semibold rounded-lg bg-slate-800 text-slate-300 border border-slate-700">Pending</span>
+          </div>
+          <div id="certSummary" class="text-xs text-slate-300 bg-slate-900/70 rounded-xl p-3 border border-slate-800">
+            Click "Extract Lean 4 &amp; Certify" to synthesize a Lean 4 invariant and obtain a cryptographically hashed verification certificate.
+          </div>
+          <div>
+            <div class="text-xs text-slate-400 mb-1">Auto-Extracted &amp; Verified Lean 4 Proof</div>
+            <pre id="certLeanProof" class="mono text-xs bg-slate-950 border border-slate-800 rounded-xl p-3 overflow-x-auto text-emerald-300 max-h-44"></pre>
+          </div>
+          <div>
+            <div class="text-xs text-slate-400 mb-1">Signed Certificate JSON (CI Gate / MCP Output)</div>
+            <pre id="certJsonOut" class="mono text-[11px] bg-slate-950 border border-slate-800 rounded-xl p-3 overflow-x-auto text-cyan-200 max-h-48"></pre>
+          </div>
+        </section>
       </div>
-    </section>
+    </div>
+
+    <!-- ==================== TAB 3: 20-EPOCH STRESS LAB ==================== -->
+    <div id="tab-stress" class="hidden space-y-6">
+      <section class="glass rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
+        <div class="flex flex-wrap items-center gap-6">
+          <div>
+            <label class="block text-xs text-slate-400">Sybil Copycat Clones: <span id="sybilVal" class="text-amber-300 mono font-bold">10</span></label>
+            <input id="sybilSlider" type="range" min="2" max="30" value="10" oninput="document.getElementById('sybilVal').textContent=this.value; runStressLab();" class="w-44 accent-amber-400" />
+          </div>
+          <label class="flex items-center gap-2 text-sm text-slate-200 cursor-pointer">
+            <input id="drandToggle" type="checkbox" checked onchange="runStressLab()" class="accent-cyan-400 w-4 h-4" />
+            Enable Bittensor `drand` Timelocked Commit-Reveal Weights
+          </label>
+        </div>
+        <span id="stressSummaryBadge" class="px-3 py-1.5 text-xs font-semibold rounded-xl bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 mono">
+          NEGATIVE-EV SYBIL DEFENDED
+        </span>
+      </section>
+
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <section class="glass rounded-2xl p-5 space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-base font-semibold text-white">Sybil Attack Net Profit (TAO) Over 20 Epochs</h3>
+            <span id="sybilFinalText" class="text-xs mono text-rose-300"></span>
+          </div>
+          <p class="text-xs text-slate-400">Honest Prover (emerald) compounds emission rewards while Sybil clones (rose) are slashed to 0.0 by Alpha-AST deduplication and bleed registration burn.</p>
+          <div id="sybilChart" class="w-full h-60 bg-slate-950/90 rounded-xl border border-slate-800 p-2"></div>
+        </section>
+
+        <section class="glass rounded-2xl p-5 space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-base font-semibold text-white">Validator Weight-Copying VTrust Trajectory</h3>
+            <span id="drandFinalText" class="text-xs mono text-cyan-300"></span>
+          </div>
+          <p class="text-xs text-slate-400">Toggle `drand` above to observe lazy weight-copiers (rose) collapse when weights are timelocked vs. free-riding without commit-reveal.</p>
+          <div id="vtrustChart" class="w-full h-60 bg-slate-950/90 rounded-xl border border-slate-800 p-2"></div>
+        </section>
+      </div>
+    </div>
+
+    <!-- ==================== TAB 4: dTAO ECONOMICS & TESTNET ==================== -->
+    <div id="tab-dtao" class="hidden space-y-6">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <section class="lg:col-span-5 glass rounded-2xl p-5 space-y-4">
+          <h2 class="text-lg font-semibold text-white">dTAO External Fee &amp; Alpha Buyback Model</h2>
+          <div class="space-y-3 text-xs">
+            <div>
+              <label class="flex justify-between text-slate-300 mb-1"><span>Paying DeFi / Agent Protocols</span><span id="dtaoProtoVal" class="mono text-cyan-300">40</span></label>
+              <input id="dtaoProto" type="range" min="5" max="300" value="40" oninput="runDtaoCalc()" class="w-full accent-cyan-400" />
+            </div>
+            <div>
+              <label class="flex justify-between text-slate-300 mb-1"><span>Monthly PR Verifications / Protocol</span><span id="dtaoPrVal" class="mono text-cyan-300">25</span></label>
+              <input id="dtaoPr" type="range" min="5" max="150" value="25" oninput="runDtaoCalc()" class="w-full accent-cyan-400" />
+            </div>
+            <div>
+              <label class="flex justify-between text-slate-300 mb-1"><span>API Verification Fee (USD / PR)</span><span id="dtaoFeeVal" class="mono text-cyan-300">$18</span></label>
+              <input id="dtaoFee" type="range" min="5" max="100" value="18" oninput="runDtaoCalc()" class="w-full accent-cyan-400" />
+            </div>
+            <div>
+              <label class="flex justify-between text-slate-300 mb-1"><span>Alpha Buyback &amp; Lock Split</span><span id="dtaoSplitVal" class="mono text-emerald-300">70%</span></label>
+              <input id="dtaoSplit" type="range" min="40" max="90" value="70" oninput="runDtaoCalc()" class="w-full accent-emerald-400" />
+            </div>
+          </div>
+        </section>
+
+        <section class="lg:col-span-7 glass rounded-2xl p-5 space-y-4">
+          <h2 class="text-lg font-semibold text-white">Projected Cashflow &amp; Bitstarter Launch Readiness</h2>
+          <div id="dtaoCards" class="grid grid-cols-2 sm:grid-cols-3 gap-3"></div>
+          <div class="bg-slate-900/80 rounded-xl p-4 border border-slate-800 space-y-2 text-xs">
+            <div class="flex items-center justify-between">
+              <span class="text-slate-300 font-semibold">Bittensor Testnet Deployment Checklist (`scripts/deploy_testnet.sh`)</span>
+              <span class="px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-300 mono">Track 1 Ready</span>
+            </div>
+            <div class="mono text-slate-400 leading-relaxed">
+              • Protocol: `FormalTheoremSynapse` + `subtensor.set_weights` (drand timelock)<br/>
+              • Verifier CI: GitHub Actions compiling all 15 `.lean` specs under real `lean --trust=0`<br/>
+              • Agent Integration: `python -m axiomnet.mcp.server` (6 MCP tools including Solidity CI Gate)
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
   </div>
 
   <script>
     let theorems = [];
+    let solPresets = [];
     let currentEpoch = 1;
 
     const STATUS_STYLES = {
@@ -123,18 +262,23 @@
       REJECTED_COMPILE: "bg-rose-500/20 text-rose-300 border-rose-500/40",
     };
 
+    function switchTab(name) {
+      ["arena", "solidity", "stress", "dtao"].forEach(t => {
+        document.getElementById(`tab-${t}`).classList.toggle("hidden", t !== name);
+        document.getElementById(`tab-btn-${t}`).classList.toggle("active", t === name);
+      });
+      if (name === "stress") runStressLab();
+      if (name === "dtao") runDtaoCalc();
+    }
+
     async function init() {
-      const hRes = await fetch("/api/health");
-      const h = await hRes.json();
-      const badge = document.getElementById("backendBadge");
-      badge.textContent = h.verification_backend === "lean4_cli"
+      const h = await (await fetch("/api/health")).json();
+      document.getElementById("backendBadge").textContent = h.verification_backend === "lean4_cli"
         ? "Lean 4 CLI Kernel (--trust=0)"
         : "Deterministic Lean Verifier Sim";
+      document.getElementById("benchCountBadge").textContent = `${h.benchmark_count} Invariants + Disproofs`;
 
-      const tRes = await fetch("/api/theorems");
-      const data = await tRes.json();
-      theorems = data.theorems;
-
+      theorems = (await (await fetch("/api/theorems")).json()).theorems;
       const select = document.getElementById("theoremSelect");
       theorems.forEach(t => {
         const opt = document.createElement("option");
@@ -143,7 +287,17 @@
         select.appendChild(opt);
       });
 
+      solPresets = (await (await fetch("/api/solidity-presets")).json()).presets;
+      const solSel = document.getElementById("solPresetSelect");
+      solPresets.forEach(p => {
+        const opt = document.createElement("option");
+        opt.value = p.id;
+        opt.textContent = p.title;
+        solSel.appendChild(opt);
+      });
+
       onTheoremChange();
+      onSolPresetChange();
       await runEpoch(false);
     }
 
@@ -156,12 +310,18 @@
       document.getElementById("sandboxInput").value = t.reference_proof;
     }
 
+    function onSolPresetChange() {
+      const id = document.getElementById("solPresetSelect").value;
+      const p = solPresets.find(x => x.id === id);
+      if (!p) return;
+      document.getElementById("solCodeInput").value = p.solidity_code;
+    }
+
     function loadSandboxPreset(mode) {
       const id = document.getElementById("theoremSelect").value;
       const t = theorems.find(x => x.id === id);
       if (!t) return;
-      document.getElementById("sandboxInput").value =
-        mode === "valid" ? t.reference_proof : t.lean_statement;
+      document.getElementById("sandboxInput").value = mode === "valid" ? t.reference_proof : t.lean_statement;
     }
 
     async function verifyCustomProof() {
@@ -171,8 +331,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ proof_code: code })
       });
-      const json = await res.json();
-      document.getElementById("sandboxOutput").textContent = JSON.stringify(json, null, 2);
+      document.getElementById("sandboxOutput").textContent = JSON.stringify(await res.json(), null, 2);
     }
 
     async function runEpoch(increment = true) {
@@ -181,12 +340,11 @@
       const id = document.getElementById("theoremSelect").value;
       const mutate = document.getElementById("mutateToggle").checked;
 
-      const res = await fetch("/api/epoch", {
+      const report = await (await fetch("/api/epoch", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ theorem_id: id, epoch: currentEpoch, mutate })
-      });
-      const report = await res.json();
+      })).json();
 
       document.getElementById("challengeCode").textContent = report.lean_challenge;
       document.getElementById("mutatedBadge").textContent = mutate
@@ -236,6 +394,120 @@
         bars.appendChild(row);
       });
       document.getElementById("weightSum").textContent = `sum = ${sum.toFixed(4)}`;
+    }
+
+    async function runSolidityGate() {
+      const solidity_code = document.getElementById("solCodeInput").value;
+      const cert = await (await fetch("/api/extract-solidity", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ solidity_code })
+      })).json();
+
+      const badge = document.getElementById("certVerdictBadge");
+      badge.textContent = `${cert.verdict} (${cert.certificate_id})`;
+      badge.className = cert.verdict === "VULNERABILITY_PROVEN"
+        ? "px-2.5 py-1 text-xs font-semibold rounded-lg bg-rose-500/20 text-rose-300 border border-rose-500/40 mono"
+        : "px-2.5 py-1 text-xs font-semibold rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 mono";
+
+      document.getElementById("certSummary").textContent = `[${cert.invariant_type}] ${cert.summary}`;
+      document.getElementById("certLeanProof").textContent = cert.verified_proof;
+      document.getElementById("certJsonOut").textContent = JSON.stringify(cert, null, 2);
+    }
+
+    function renderSvgLineChart(containerId, series, lines, yMinFixed = null, yMaxFixed = null) {
+      const W = 520, H = 215, padL = 44, padR = 16, padT = 18, padB = 28;
+      const allVals = lines.flatMap(l => series.map(pt => pt[l.key]));
+      const yMin = yMinFixed !== null ? yMinFixed : Math.min(...allVals, 0) - 0.5;
+      const yMax = yMaxFixed !== null ? yMaxFixed : Math.max(...allVals, 1) + 0.5;
+      const xScale = i => padL + (i / Math.max(1, series.length - 1)) * (W - padL - padR);
+      const yScale = v => padT + (1 - (v - yMin) / Math.max(0.001, yMax - yMin)) * (H - padT - padB);
+
+      const zeroY = yScale(0);
+      let svg = `<svg viewBox="0 0 ${W} ${H}" class="w-full h-full">`;
+      if (zeroY >= padT && zeroY <= H - padB) {
+        svg += `<line x1="${padL}" y1="${zeroY}" x2="${W - padR}" y2="${zeroY}" stroke="#334155" stroke-dasharray="4 4" stroke-width="1" />`;
+      }
+      svg += `<text x="6" y="${padT + 8}" fill="#94a3b8" font-size="10" class="mono">${yMax.toFixed(1)}</text>`;
+      svg += `<text x="6" y="${H - padB}" fill="#94a3b8" font-size="10" class="mono">${yMin.toFixed(1)}</text>`;
+      svg += `<text x="${padL}" y="${H - 8}" fill="#64748b" font-size="10" class="mono">Epoch 1</text>`;
+      svg += `<text x="${W - 64}" y="${H - 8}" fill="#64748b" font-size="10" class="mono">Epoch ${series.length}</text>`;
+
+      lines.forEach(l => {
+        const pts = series.map((pt, i) => `${xScale(i).toFixed(1)},${yScale(pt[l.key]).toFixed(1)}`).join(" ");
+        svg += `<polyline fill="none" stroke="${l.color}" stroke-width="2.5" points="${pts}" />`;
+      });
+      // Legend
+      lines.forEach((l, idx) => {
+        const lx = padL + idx * 145;
+        svg += `<rect x="${lx}" y="4" width="10" height="4" fill="${l.color}" rx="2" />`;
+        svg += `<text x="${lx + 14}" y="9" fill="#cbd5e1" font-size="10">${l.label}</text>`;
+      });
+      svg += `</svg>`;
+      document.getElementById(containerId).innerHTML = svg;
+    }
+
+    async function runStressLab() {
+      const sybil_clones = Number(document.getElementById("sybilSlider").value);
+      const enable_drand = document.getElementById("drandToggle").checked;
+      const data = await (await fetch("/api/stress-test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ epochs: 20, sybil_clones, enable_drand })
+      })).json();
+
+      document.getElementById("sybilFinalText").textContent =
+        `Honest: +${data.sybil.summary.honest_final_net_tao} TAO | Sybil: ${data.sybil.summary.sybil_final_net_tao} TAO`;
+      document.getElementById("drandFinalText").textContent =
+        `Honest VTrust: ${data.weight_copy.summary.honest_final_vtrust} | Copier: ${data.weight_copy.summary.copier_final_vtrust}`;
+
+      renderSvgLineChart("sybilChart", data.sybil.series, [
+        { key: "honest_net_tao", color: "#10b981", label: "Honest Prover" },
+        { key: "bloated_net_tao", color: "#06b6d4", label: "Bloated Miner" },
+        { key: "sybil_net_tao", color: "#f43f5e", label: `${sybil_clones}x Sybil Clones` },
+      ]);
+      renderSvgLineChart("vtrustChart", data.weight_copy.series, [
+        { key: "honest_vtrust", color: "#06b6d4", label: "Honest Validator" },
+        { key: "copier_vtrust", color: "#f43f5e", label: "Weight Copier" },
+      ], 0.0, 1.05);
+    }
+
+    async function runDtaoCalc() {
+      const protocols_count = Number(document.getElementById("dtaoProto").value);
+      const monthly_prs_per_protocol = Number(document.getElementById("dtaoPr").value);
+      const fee_per_pr_usd = Number(document.getElementById("dtaoFee").value);
+      const buyback_pct = Number(document.getElementById("dtaoSplit").value);
+
+      document.getElementById("dtaoProtoVal").textContent = protocols_count;
+      document.getElementById("dtaoPrVal").textContent = monthly_prs_per_protocol;
+      document.getElementById("dtaoFeeVal").textContent = `$${fee_per_pr_usd}`;
+      document.getElementById("dtaoSplitVal").textContent = `${buyback_pct}%`;
+
+      const res = await (await fetch("/api/dtao-calc", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          protocols_count,
+          monthly_prs_per_protocol,
+          fee_per_pr_usd,
+          buyback_ratio: buyback_pct / 100.0
+        })
+      })).json();
+      const m = res.metrics;
+      const items = [
+        ["Monthly Audits", m.monthly_verifications.toLocaleString(), "text-white"],
+        ["Monthly Revenue", `$${m.monthly_revenue_usd.toLocaleString()}`, "text-cyan-300"],
+        ["Annualized ARR", `$${m.annual_revenue_usd.toLocaleString()}`, "text-emerald-300"],
+        ["Alpha Buyback / mo", `$${m.monthly_alpha_buyback_usd.toLocaleString()}`, "text-emerald-400"],
+        ["Miner Bounty / mo", `$${m.monthly_miner_bounty_usd.toLocaleString()}`, "text-amber-300"],
+        ["Alpha Locked / mo", `${m.monthly_alpha_tokens_locked.toLocaleString()} α`, "text-cyan-200"],
+      ];
+      document.getElementById("dtaoCards").innerHTML = items.map(([k, v, cls]) => `
+        <div class="rounded-xl bg-slate-900/90 border border-slate-800 p-3.5">
+          <div class="text-[11px] text-slate-400">${k}</div>
+          <div class="text-lg font-bold mono mt-1 ${cls}">${v}</div>
+        </div>
+      `).join("");
     }
 
     init();

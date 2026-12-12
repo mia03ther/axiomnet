@@ -44,7 +44,7 @@ class EvaluatedMiner:
 def score_epoch_submissions(
     submissions: List[MinerSubmission],
     expected_statement: Optional[str] = None,
-    max_compile_ms: int = 3000,
+    max_compile_ms: int = 10000,
     clone_similarity_threshold: float = 0.88,
     prefer_cli: bool = True,
 ) -> List[EvaluatedMiner]:

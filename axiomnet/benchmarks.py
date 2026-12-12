@@ -1,4 +1,4 @@
-"""Central registry for AxiomNet formal verification benchmark theorems."""
+"""Central registry for AxiomNet formal verification benchmark theorems (15 invariants + disproofs)."""
 
 from __future__ import annotations
 
@@ -12,12 +12,13 @@ _THEOREMS_DIR = Path(__file__).resolve().parent.parent / "benchmarks" / "theorem
 
 @dataclass(frozen=True)
 class BenchmarkTheorem:
-    """Metadata and Lean 4 source for a benchmark invariant."""
+    """Metadata and Lean 4 source for a benchmark invariant or red-team disproof."""
 
     id: str
     title: str
     category: str
     difficulty: str
+    track_mode: str  # "prove" | "disproof"
     description: str
     lean_statement: str
     reference_proof: str
@@ -28,31 +29,106 @@ _CATALOG_META: Dict[str, Dict[str, str]] = {
         "title": "ERC-4626 Vault Withdrawal Solvency",
         "category": "DeFi Vault",
         "difficulty": "medium",
-        "description": "Proves that bounded user withdrawals preserve non-negative vault reserves and asset conservation.",
+        "track_mode": "prove",
+        "description": "Proves bounded user withdrawals preserve non-negative vault reserves and asset conservation.",
     },
     "amm_invariant": {
         "title": "AMM Reserve Floor Conservation",
         "category": "DeFi AMM",
         "difficulty": "medium",
-        "description": "Proves that adding input liquidity with bounded output swap never breaches the reserve floor.",
+        "track_mode": "prove",
+        "description": "Proves adding input liquidity with bounded output swap never breaches reserve floor.",
+    },
+    "amm_constant_product": {
+        "title": "AMM Constant-Product Monotonicity (Non-Linear)",
+        "category": "DeFi AMM",
+        "difficulty": "hard",
+        "track_mode": "prove",
+        "description": "Proves non-linear product invariance x0*y0 <= x1*y1 via Nat.mul_le_mul when reserves grow.",
+    },
+    "erc20_supply_conservation": {
+        "title": "ERC-20 Transfer Supply Conservation",
+        "category": "DeFi Token",
+        "difficulty": "easy",
+        "track_mode": "prove",
+        "description": "Proves token transfers bounded by sender balance strictly conserve totalSupply.",
     },
     "lending_ltv_guard": {
         "title": "Lending LTV Repayment Safety",
         "category": "DeFi Lending",
         "difficulty": "medium",
-        "description": "Proves that debt repayment preserves health factor bounds under collateral limits.",
+        "track_mode": "prove",
+        "description": "Proves debt repayment preserves health factor bounds under collateral limits.",
+    },
+    "reentrancy_lock_guard": {
+        "title": "Reentrancy Mutex State Guard",
+        "category": "Smart Contract Security",
+        "difficulty": "easy",
+        "track_mode": "prove",
+        "description": "Proves critical-section entry transitions lock state away from false.",
+    },
+    "staking_slash_floor": {
+        "title": "Validator Staking Slash Floor",
+        "category": "Consensus Economics",
+        "difficulty": "medium",
+        "track_mode": "prove",
+        "description": "Proves bounded slashing preserves minimum floor solvency and exact stake accounting.",
+    },
+    "bridge_nonce_monotonicity": {
+        "title": "Cross-Chain Bridge Nonce Replay Guard",
+        "category": "Cross-Chain",
+        "difficulty": "medium",
+        "track_mode": "prove",
+        "description": "Proves monotonic bridge nonces strictly exceed and never collide with prior nonces.",
+    },
+    "timelock_delay_invariant": {
+        "title": "drand / Governance Timelock Delay",
+        "category": "Cryptography & Governance",
+        "difficulty": "medium",
+        "track_mode": "prove",
+        "description": "Proves timelock release enforces full waiting delay prior to reveal execution.",
     },
     "yuma_weight_norm": {
         "title": "Bittensor Yuma Weight BPS Conservation",
         "category": "Bittensor Consensus",
         "difficulty": "hard",
-        "description": "Proves per-miner integer basis-point weights remain strictly bounded under Yuma normalization.",
+        "track_mode": "prove",
+        "description": "Proves per-miner basis-point weights stay strictly bounded under Yuma normalization.",
+    },
+    "yuma_clipping_bound": {
+        "title": "Bittensor Yuma Consensus Clipping Bound",
+        "category": "Bittensor Consensus",
+        "difficulty": "hard",
+        "track_mode": "prove",
+        "description": "Proves Yuma clipping min(w_ij, median) never exceeds either consensus clip or raw weight.",
     },
     "dtao_pool_bound": {
         "title": "dTAO Revenue Buyback Split Bound",
         "category": "Bittensor dTAO",
         "difficulty": "easy",
-        "description": "Proves the 70/30 Alpha buyback & miner bounty split never overdraws API fee revenue.",
+        "track_mode": "prove",
+        "description": "Proves 70/30 Alpha buyback & miner bounty split never overdraws API fee revenue.",
+    },
+    "dtao_amm_slippage_guard": {
+        "title": "dTAO Alpha AMM Slippage Execution Guard",
+        "category": "Bittensor dTAO",
+        "difficulty": "medium",
+        "track_mode": "prove",
+        "description": "Proves post-fee AMM output satisfies user slippage floor and fee accounting.",
+    },
+    "buggy_vault_disproof": {
+        "title": "[RED-TEAM DISPROOF] Unchecked Vault Fee Underflow Bug",
+        "category": "Red-Team Bug Catch",
+        "difficulty": "hard",
+        "track_mode": "disproof",
+        "description": "Disproves a flawed unchecked vault subtraction formula by constructing a Lean 4 counterexample (bal=0, fee=1).",
+    },
+    "buggy_ltv_disproof": {
+        "title": "[RED-TEAM DISPROOF] Broken Liquidation Grace Margin Bug",
+        "category": "Red-Team Bug Catch",
+        "difficulty": "hard",
+        "track_mode": "disproof",
+        "description": "Disproves a broken lending margin rule by proving a Lean 4 counterexample (debt=101, col=100).",
     },
 }
 
@@ -76,6 +152,7 @@ def load_benchmarks() -> List[BenchmarkTheorem]:
                 title=meta["title"],
                 category=meta["category"],
                 difficulty=meta["difficulty"],
+                track_mode=meta["track_mode"],
                 description=meta["description"],
                 lean_statement=_strip_proof_to_sorry(full_src),
                 reference_proof=full_src,

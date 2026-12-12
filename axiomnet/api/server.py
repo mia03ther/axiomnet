@@ -1,4 +1,4 @@
-"""FastAPI backend exposing AxiomNet Arena endpoints and serving the interactive web UI."""
+"""FastAPI backend exposing AxiomNet Arena, Solidity CI Gate, Stress Lab, and dTAO endpoints."""
 
 from __future__ import annotations
 
@@ -11,18 +11,24 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
+from axiomnet.analytics.stress_test import (
+    compute_dtao_flywheel,
+    run_sybil_stress_test,
+    run_weight_copy_stress_test,
+)
 from axiomnet.base.neuron import HAS_BITTENSOR
 from axiomnet.benchmarks import get_benchmark, load_benchmarks
 from axiomnet.validator.forward import run_simulated_epoch
 from axiomnet.verifier.lean_kernel import _detect_lean_binary, verify_lean_submission
 from axiomnet.verifier.mutator import mutate_theorem
+from axiomnet.verifier.solidity_extractor import SOLIDITY_PRESETS, extract_and_certify_solidity
 
 _WEB_INDEX = Path(__file__).resolve().parent.parent.parent / "web" / "index.html"
 
 app = FastAPI(
-    title="AxiomNet Live Proof Arena",
+    title="AxiomNet Control Room & Proof Arena",
     description="Decentralized AI x Lean 4 Formal Verification Subnet on Bittensor",
-    version="0.1.0",
+    version="0.2.0",
 )
 
 
@@ -44,9 +50,28 @@ class EpochRequest(BaseModel):
     max_compile_ms: int = 3000
 
 
+class SolidityExtractRequest(BaseModel):
+    solidity_code: str
+    max_compile_ms: int = 3000
+
+
+class StressTestRequest(BaseModel):
+    epochs: int = 20
+    sybil_clones: int = 10
+    enable_drand: bool = True
+
+
+class DtaoCalcRequest(BaseModel):
+    protocols_count: int = 40
+    monthly_prs_per_protocol: int = 25
+    fee_per_pr_usd: float = 18.0
+    buyback_ratio: float = 0.70
+    alpha_price_usd: float = 1.25
+
+
 @app.get("/", response_class=HTMLResponse)
 def serve_arena() -> str:
-    """Serve the interactive single-page Proof Arena web app."""
+    """Serve the interactive 4-tab Proof Arena & Control Room web app."""
     if not _WEB_INDEX.exists():
         raise HTTPException(status_code=404, detail="web/index.html not found")
     return _WEB_INDEX.read_text(encoding="utf-8")
@@ -54,20 +79,28 @@ def serve_arena() -> str:
 
 @app.get("/api/health")
 def health() -> dict:
-    """Return active verification backend and Bittensor SDK readiness."""
+    """Return active verification backend, benchmark count, and Bittensor SDK readiness."""
     lean_bin = _detect_lean_binary()
     return {
         "status": "ok",
+        "version": "0.2.0",
         "verification_backend": "lean4_cli" if lean_bin else "deterministic_sim",
         "lean_binary": lean_bin,
+        "benchmark_count": len(load_benchmarks()),
         "bittensor_sdk_installed": HAS_BITTENSOR,
     }
 
 
 @app.get("/api/theorems")
 def list_theorems() -> dict:
-    """List built-in DeFi & Bittensor benchmark theorems."""
+    """List all 15 built-in DeFi, Bittensor, and Red-Team Disproof benchmark theorems."""
     return {"theorems": [asdict(b) for b in load_benchmarks()]}
+
+
+@app.get("/api/solidity-presets")
+def list_solidity_presets() -> dict:
+    """List built-in Solidity contract presets for the CI Gate tab."""
+    return {"presets": [asdict(p) for p in SOLIDITY_PRESETS]}
 
 
 @app.post("/api/mutate")
@@ -105,6 +138,37 @@ def api_run_epoch(req: EpochRequest) -> dict:
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return asdict(report)
+
+
+@app.post("/api/extract-solidity")
+def api_extract_solidity(req: SolidityExtractRequest) -> dict:
+    """Extract Lean 4 invariant from Solidity, solve, verify, and issue Formal Certificate."""
+    return extract_and_certify_solidity(
+        solidity_code=req.solidity_code, max_compile_ms=req.max_compile_ms
+    )
+
+
+@app.post("/api/stress-test")
+def api_stress_test(req: StressTestRequest) -> dict:
+    """Run 20-Epoch Sybil clone and drand Validator weight-copying stress tests."""
+    return {
+        "sybil": run_sybil_stress_test(epochs=req.epochs, sybil_clones=req.sybil_clones),
+        "weight_copy": run_weight_copy_stress_test(
+            epochs=req.epochs, enable_drand=req.enable_drand
+        ),
+    }
+
+
+@app.post("/api/dtao-calc")
+def api_dtao_calc(req: DtaoCalcRequest) -> dict:
+    """Compute dTAO external API fee buyback and miner bounty metrics."""
+    return compute_dtao_flywheel(
+        protocols_count=req.protocols_count,
+        monthly_prs_per_protocol=req.monthly_prs_per_protocol,
+        fee_per_pr_usd=req.fee_per_pr_usd,
+        buyback_ratio=req.buyback_ratio,
+        alpha_price_usd=req.alpha_price_usd,
+    )
 
 
 def main() -> None:

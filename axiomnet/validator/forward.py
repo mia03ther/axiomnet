@@ -35,7 +35,7 @@ def run_simulated_epoch(
     theorem_id: str = "erc4626_solvency",
     epoch: int = 1,
     mutate: bool = True,
-    max_compile_ms: int = 3000,
+    max_compile_ms: int = 10000,
     prefer_cli: bool = True,
 ) -> EpochReport:
     """

@@ -1,12 +1,16 @@
-"""Tests for AxiomNet reward scoring, Proof Golf, AST clone slashing, and epoch simulation."""
+"""Tests for AxiomNet reward scoring, Proof Golf, AST clone slashing, and all 15 benchmark epochs."""
 
+import pytest
+
+from axiomnet.benchmarks import load_benchmarks
 from axiomnet.validator.forward import run_simulated_epoch
 from axiomnet.validator.reward import MinerSubmission, score_epoch_submissions
 from axiomnet.verifier.anti_cheat import compute_commitment
 
 
-def test_simulated_epoch_slashes_cheaters_and_rewards_honest_winner() -> None:
-    report = run_simulated_epoch(theorem_id="erc4626_solvency", epoch=1, mutate=True)
+@pytest.mark.parametrize("theorem_id", [b.id for b in load_benchmarks()])
+def test_all_15_benchmarks_run_end_to_end(theorem_id: str) -> None:
+    report = run_simulated_epoch(theorem_id=theorem_id, epoch=1, mutate=True)
     by_uid = {m.uid: m for m in report.miners}
 
     assert by_uid[0].status == "WINNER"
@@ -19,9 +23,9 @@ def test_simulated_epoch_slashes_cheaters_and_rewards_honest_winner() -> None:
 
 
 def test_commit_timestamp_determines_clone_survivor() -> None:
-    stmt = "theorem t (a b : Nat) (h : a <= b) : a <= b := by\n  sorry"
-    proof_early = "theorem t (a b : Nat) (h : a <= b) : a <= b := by\n  intro x\n  have z := x\n  exact z"
-    proof_clone = "theorem t (a b : Nat) (h : a <= b) : a <= b := by\n  intro y\n  have w := y\n  exact w"
+    stmt = "theorem t (a b : Nat) : a <= b -> a <= b := by\n  sorry"
+    proof_early = "theorem t (a b : Nat) : a <= b -> a <= b := by\n  intro x\n  have z := x\n  exact z"
+    proof_clone = "theorem t (a b : Nat) : a <= b -> a <= b := by\n  intro y\n  have w := y\n  exact w"
 
     subs = [
         MinerSubmission(

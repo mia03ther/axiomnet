@@ -57,14 +57,15 @@ bash scripts/setup_lean4.sh
 ```
 *(When `lean` is not installed on the host, AxiomNet automatically enters `deterministic_sim` mode while maintaining full anti-cheat sanitization, AST clone detection, Commit-Reveal binding, and Proof Golf scoring.)*
 
-### 2. Launch the Interactive Web MVP (`AxiomNet Live Proof Arena`)
+### 2. Launch the Interactive 4-Tab Control Room (`AxiomNet Live Proof Arena`)
 ```bash
 python -m axiomnet.api.server
 ```
-Open **http://127.0.0.1:8000** in your browser to:
-- Mutate DeFi & Bittensor Yuma/dTAO benchmark theorems per epoch;
-- Run live 4-miner Commit-Reveal races (`AlphaProver-MCTS` vs `AxiomCheater` vs `AST-Copycat-Sybil` vs `BloatedTactic-Node`);
-- Test custom Lean 4 snippets directly against the zero-trust kernel sandbox.
+Open **http://127.0.0.1:8000** in your browser to explore 4 live views:
+- **Live Proof Arena (15 Benchmarks)**: Mutate DeFi, non-linear AMM, Bittensor Yuma/dTAO, and **Red-Team Bug Disproof (`¬P`)** theorems and race 4 miners (`AlphaProver-MCTS` vs `AxiomCheater` vs `AST-Copycat-Sybil` vs `BloatedTactic-Node`);
+- **Solidity → Lean 4 CI Gate**: Paste Solidity contracts (including intentionally flawed contracts!), auto-extract Lean 4 invariants, and issue cryptographically hashed **Formal Verification Certificates**;
+- **20-Epoch Anti-Cheat Stress Lab**: Interactive SVG simulations proving negative-EV Sybil cloning and `drand` Commit-Reveal weight-copying collapse;
+- **dTAO Economics & Testnet Hub**: Live Alpha buyback & miner bounty calculator alongside Testnet readiness.
 
 ### 3. Run Terminal Simulation & Unit Tests
 ```bash
@@ -79,7 +80,7 @@ Run stdio MCP server:
 ```bash
 python -m axiomnet.mcp.server
 ```
-Exposed MCP tools: `list_invariants`, `verify_lean_proof`, `mutate_theorem`, `run_subnet_epoch_sim`.
+Exposed MCP tools (6): `list_invariants`, `verify_lean_proof`, `extract_and_verify_solidity`, `mutate_theorem`, `run_subnet_epoch_sim`, `run_stress_test`.
 
 ---
 
