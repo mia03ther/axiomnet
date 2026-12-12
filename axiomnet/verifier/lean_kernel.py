@@ -15,8 +15,15 @@ from axiomnet.verifier.anti_cheat import (
     alpha_normalize_lean,
     extract_tactic_metrics,
     sanitize_lean_submission,
+    statement_alpha_hash,
     strip_lean_comments,
 )
+
+SIMULATION_NOTE = (
+    "Deterministic simulation only. The Lean 4 kernel did not check this proof."
+)
+KERNEL_NOTE = "Checked with lean --trust=0."
+SANITIZER_NOTE = "Rejected by the anti-cheat sanitizer before any kernel or simulation check."
 
 STANDARD_LEAN_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 CORE_VALID_TACTICS = {
@@ -56,6 +63,9 @@ class VerificationResult:
     tactic_steps: int
     axioms_used: List[str] = field(default_factory=list)
     errors: List[str] = field(default_factory=list)
+    kernel_checked: bool = False
+    assurance: str = "not_checked"  # lean4_kernel | deterministic_simulation | rejected_before_kernel
+    note: str = ""
 
 
 def _detect_lean_binary() -> Optional[str]:
@@ -105,6 +115,8 @@ def _run_real_lean_cli(
             [lean_bin, "--trust=0", tmp_path],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=max(0.2, timeout_ms / 1000.0),
         )
         elapsed_ms = (time.perf_counter() - start) * 1000.0
@@ -129,6 +141,9 @@ def _run_real_lean_cli(
     except subprocess.TimeoutExpired:
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         return False, elapsed_ms, [], [f"Lean compilation exceeded timeout ({timeout_ms} ms)"]
+    except OSError as exc:
+        elapsed_ms = (time.perf_counter() - start) * 1000.0
+        return False, elapsed_ms, [], [f"Lean binary could not be started: {exc}"]
     finally:
         if os.path.exists(tmp_path):
             os.remove(tmp_path)
@@ -142,8 +157,11 @@ def _run_deterministic_fallback(
     """
     Deterministic verifier used when the `lean` CLI binary is unavailable in the host env.
 
+    This is not a Lean kernel check. It only rejects structurally implausible
+    submissions so the offline demo can still exercise anti-cheat and scoring.
+
     Checks:
-      1. Theorem header integrity against validator challenge statement
+      1. Alpha-equivalent theorem header against the validator challenge
       2. Explicit `:= by` tactic block structure
       3. Valid core Lean 4 tactic closure (no empty body or unresolved stubs)
     """
@@ -156,6 +174,14 @@ def _run_deterministic_fallback(
         sub_name = _extract_theorem_name(cleaned)
         if exp_name != "unknown_theorem" and sub_name != exp_name:
             errors.append(f"Theorem name mismatch: expected `{exp_name}`, got `{sub_name}`")
+        if statement_alpha_hash(cleaned) != statement_alpha_hash(expected_statement):
+            errors.append(
+                "Theorem statement does not match the validator challenge. "
+                "Deterministic simulation is not a Lean kernel check."
+            )
+
+    if errors:
+        return False, (time.perf_counter() - start) * 1000.0, [], errors
 
     by_match = re.search(r":=\s*by\b", cleaned)
     if not by_match:
@@ -184,7 +210,8 @@ def _run_deterministic_fallback(
         return False, sim_ms, [], errors
 
     elapsed_ms = max(sim_ms, (time.perf_counter() - start) * 1000.0)
-    return True, elapsed_ms, ["propext"], []
+    # No `#print axioms` output exists in simulation mode, so the axiom list stays empty.
+    return True, elapsed_ms, [], []
 
 
 def verify_lean_submission(
@@ -212,6 +239,9 @@ def verify_lean_submission(
             tactic_steps=metrics["tactic_step_count"],
             axioms_used=[],
             errors=sanitized.violations,
+            kernel_checked=False,
+            assurance="rejected_before_kernel",
+            note=SANITIZER_NOTE,
         )
 
     lean_bin = _detect_lean_binary() if prefer_cli else None
@@ -222,11 +252,17 @@ def verify_lean_submission(
             lean_bin, proof_code, theorem_name, max_compile_ms
         )
         backend = "lean4_cli"
+        kernel_checked = True
+        assurance = "lean4_kernel"
+        note = KERNEL_NOTE
     else:
         valid, compile_ms, axioms, errors = _run_deterministic_fallback(
             proof_code, expected_statement, max_compile_ms
         )
         backend = "deterministic_sim"
+        kernel_checked = False
+        assurance = "deterministic_simulation"
+        note = SIMULATION_NOTE
 
     return VerificationResult(
         valid=valid,
@@ -238,4 +274,7 @@ def verify_lean_submission(
         tactic_steps=metrics["tactic_step_count"],
         axioms_used=axioms,
         errors=errors,
+        kernel_checked=kernel_checked,
+        assurance=assurance,
+        note=note,
     )

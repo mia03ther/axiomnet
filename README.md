@@ -2,7 +2,7 @@
 
 [![AxiomNet CI](https://github.com/mia03ther/axiomnet/actions/workflows/ci.yml/badge.svg)](https://github.com/mia03ther/axiomnet/actions/workflows/ci.yml)
 ![Track](https://img.shields.io/badge/2026_Bittensor_Global_Hackathon-Track_1:_Build_a_Subnet-06b6d4)
-![Verification](https://img.shields.io/badge/Verifier-Lean_4_Kernel_(--trust=0)-10b981)
+![Verification](https://img.shields.io/badge/Verifier-Lean_4_kernel_or_deterministic_sim-10b981)
 ![Hardware](https://img.shields.io/badge/GPU_Required-Zero_(CPU_Only)-8b5cf6)
 
 > **Decentralized, deterministic mathematical assurance for DeFi smart contracts, protocol invariants, and Bittensor consensus mechanisms.**
@@ -55,7 +55,7 @@ pip install -e .
 ```bash
 bash scripts/setup_lean4.sh
 ```
-*(When `lean` is not installed on the host, AxiomNet automatically enters `deterministic_sim` mode while maintaining full anti-cheat sanitization, AST clone detection, Commit-Reveal binding, and Proof Golf scoring.)*
+*(When `lean` is not installed, AxiomNet uses `deterministic_sim`. That mode is not a Lean 4 kernel check: it keeps anti-cheat sanitization, statement binding, AST clone detection, Commit-Reveal, and Proof Golf, but it does not run `lean --trust=0`. The control room badge says so.)*
 
 ### 2. Launch the Interactive 4-Tab Control Room (`AxiomNet Live Proof Arena`)
 ```bash
@@ -95,8 +95,11 @@ Exposed MCP tools (6): `list_invariants`, `verify_lean_proof`, `extract_and_veri
    bash scripts/deploy_testnet.sh
    # After NetUID creation:
    NETUID=<your_testnet_netuid> bash scripts/deploy_testnet.sh
+   # Preview commands without calling btcli:
+   DRY_RUN=1 NETUID=<your_testnet_netuid> bash scripts/deploy_testnet.sh
    ```
-3. Record your deployed **Testnet NetUID** in the HackQuest submission form and `README.md`.
+   The script does not fill in a NetUID. Use only the id `btcli subnet create` prints.
+3. Record your deployed **Testnet NetUID** in the HackQuest submission form.
 
 ---
 
@@ -121,7 +124,7 @@ Exposed MCP tools (6): `list_invariants`, `verify_lean_proof`, `extract_and_veri
 │   ├── api/server.py              # FastAPI backend for Live Proof Arena
 │   └── mcp/server.py              # MCP stdio JSON-RPC server
 ├── web/index.html                 # Interactive Proof Arena frontend dashboard
-├── benchmarks/theorems/           # 5 core Lean 4 DeFi & Bittensor invariants
+├── benchmarks/theorems/           # 15 Lean 4 DeFi, Bittensor, and red-team invariants
 ├── docs/                          # Bilingual proposal, math spec, workbench & pitch
 └── tests/                         # Automated pytest suite
 ```

@@ -25,6 +25,9 @@ wallets/
 *.pem
 *.key
 
+# Local pitch recordings stay out of the repo
+*.mp4
+
 # IDE & OS
 .DS_Store
 Thumbs.db

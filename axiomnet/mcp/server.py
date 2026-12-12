@@ -7,8 +7,10 @@ import sys
 from dataclasses import asdict
 from typing import Any, Dict, List
 
+from axiomnet import __version__
 from axiomnet.analytics.stress_test import run_sybil_stress_test, run_weight_copy_stress_test
 from axiomnet.benchmarks import get_benchmark, load_benchmarks
+from axiomnet.console import configure_stdio, stdout_is_utf8
 from axiomnet.validator.forward import run_simulated_epoch
 from axiomnet.verifier.lean_kernel import verify_lean_submission
 from axiomnet.verifier.mutator import mutate_theorem
@@ -22,7 +24,10 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
     },
     {
         "name": "verify_lean_proof",
-        "description": "Run zero-trust Lean 4 verification (`sorryAx`/axiom sanitizer + `--trust=0` compiler check).",
+        "description": (
+            "Run AxiomNet proof verification. Uses lean --trust=0 when the Lean 4 binary is installed. "
+            "Otherwise returns a deterministic simulation and says so; that result is not a kernel check."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -152,7 +157,7 @@ def handle_mcp_request(request: Dict[str, Any]) -> Dict[str, Any]:
             "id": req_id,
             "result": {
                 "protocolVersion": "2024-11-05",
-                "serverInfo": {"name": "axiomnet-mcp", "version": "0.2.0"},
+                "serverInfo": {"name": "axiomnet-mcp", "version": __version__},
                 "capabilities": {"tools": {}},
             },
         }
@@ -192,6 +197,8 @@ def handle_mcp_request(request: Dict[str, Any]) -> Dict[str, Any]:
 
 def main() -> None:
     """Run line-delimited JSON-RPC MCP server over stdio."""
+    configure_stdio()
+    ascii_json = not stdout_is_utf8()
     for raw_line in sys.stdin:
         line = raw_line.strip()
         if not line:
@@ -203,7 +210,7 @@ def main() -> None:
             resp = handle_mcp_request(req)
         except Exception as exc:
             resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(exc)}}
-        sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+        sys.stdout.write(json.dumps(resp, ensure_ascii=ascii_json) + "\n")
         sys.stdout.flush()
 
 

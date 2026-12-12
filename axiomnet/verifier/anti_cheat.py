@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import re
 from dataclasses import dataclass
 from typing import Dict, List, Set, Tuple
@@ -92,7 +93,13 @@ DISALLOWED_PATTERNS: Tuple[Tuple[str, str], ...] = (
     (r"\bimport\s+(?:Lean|Init\.System|System)\b", "Forbidden compiler/system import"),
 )
 
-_TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_']*|\d+|:=|<=|>=|/\\|\\/|->|<->|[(){}\[\]:,;.+*\-/<>=]")
+# Unicode Lean operators are part of the proof, not whitespace. Dropping them
+# made `≠` invisible to clone detection.
+_TOKEN_RE = re.compile(
+    r"[A-Za-z_][A-Za-z0-9_']*|\d+|:=|<=|>=|/\\|\\/|->|<->|"
+    r"≠|≤|≥|∧|∨|¬|∀|∃|→|↔|⟨|⟩|"
+    r"[(){}\[\]:,;.+*\-/<>=]"
+)
 
 
 @dataclass(frozen=True)
@@ -104,10 +111,44 @@ class SanitizationResult:
 
 
 def strip_lean_comments(code: str) -> str:
-    """Remove Lean 4 line (`--`) and nested/block (`/- ... -/`) comments."""
-    without_blocks = re.sub(r"/-.*?-/", " ", code, flags=re.DOTALL)
-    without_lines = re.sub(r"--[^\n]*", " ", without_blocks)
-    return without_lines
+    """Remove Lean 4 line (`--`) and nested block (`/- ... -/`) comments.
+
+    An unclosed block comment is left in place. Swallowing the rest of the
+    file would hide a trailing ``sorry`` from the sanitizer while a real
+    Lean kernel would reject the file.
+    """
+    out: List[str] = []
+    i = 0
+    n = len(code)
+    while i < n:
+        if code.startswith("--", i):
+            i += 2
+            while i < n and code[i] != "\n":
+                i += 1
+            out.append(" ")
+            continue
+        if code.startswith("/-", i):
+            depth = 1
+            j = i + 2
+            while j < n and depth:
+                if code.startswith("/-", j):
+                    depth += 1
+                    j += 2
+                elif code.startswith("-/", j):
+                    depth -= 1
+                    j += 2
+                else:
+                    j += 1
+            if depth == 0:
+                out.append(" ")
+                i = j
+                continue
+            out.append(code[i])
+            i += 1
+            continue
+        out.append(code[i])
+        i += 1
+    return "".join(out)
 
 
 def sanitize_lean_submission(code: str) -> SanitizationResult:
@@ -134,25 +175,19 @@ def _extract_proof_body(code: str) -> str:
     return cleaned
 
 
-def alpha_normalize_lean(code: str) -> Tuple[List[str], str]:
-    """
-    Convert a Lean proof into an alpha-normalized token stream and SHA-256 fingerprint.
-
-    Renaming local variables (`a -> x_0`) or changing whitespace/comments produces the
-    exact same normalized hash, stopping trivial copycat submissions.
-    """
-    body = _extract_proof_body(code)
-    raw_tokens = _TOKEN_RE.findall(body)
-
+def alpha_normalize_fragment(code: str) -> Tuple[List[str], str]:
+    """Alpha-normalize an arbitrary Lean fragment (statement or proof body)."""
+    raw_tokens = _TOKEN_RE.findall(strip_lean_comments(code))
     var_map: Dict[str, str] = {}
     normalized: List[str] = []
     for tok in raw_tokens:
         if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_']*", tok):
             if tok in LEAN_RESERVED_TOKENS:
                 normalized.append(tok)
+            elif tok not in var_map:
+                var_map[tok] = f"v{len(var_map)}"
+                normalized.append(var_map[tok])
             else:
-                if tok not in var_map:
-                    var_map[tok] = f"v{len(var_map)}"
                 normalized.append(var_map[tok])
         else:
             normalized.append(tok)
@@ -160,6 +195,25 @@ def alpha_normalize_lean(code: str) -> Tuple[List[str], str]:
     joined = " ".join(normalized)
     digest = hashlib.sha256(joined.encode("utf-8")).hexdigest()
     return normalized, digest
+
+
+def statement_alpha_hash(code: str) -> str:
+    """Fingerprint the theorem header before ``:= by``, ignoring proof text."""
+    cleaned = strip_lean_comments(code)
+    marker = re.search(r":=\s*by\b", cleaned)
+    header = cleaned[: marker.start()] if marker else cleaned
+    _, digest = alpha_normalize_fragment(header)
+    return digest
+
+
+def alpha_normalize_lean(code: str) -> Tuple[List[str], str]:
+    """
+    Convert a Lean proof into an alpha-normalized token stream and SHA-256 fingerprint.
+
+    Renaming local variables (`a -> x_0`) or changing whitespace/comments produces the
+    exact same normalized hash, stopping trivial copycat submissions.
+    """
+    return alpha_normalize_fragment(_extract_proof_body(code))
 
 
 def structural_similarity(code_a: str, code_b: str, ngram_size: int = 3) -> float:
@@ -208,4 +262,6 @@ def compute_commitment(proof_code: str, miner_hotkey: str, salt: str) -> str:
 def verify_commitment(commitment: str, proof_code: str, miner_hotkey: str, salt: str) -> bool:
     """Verify that Phase-2 Reveal matches Phase-1 Commit."""
     expected = compute_commitment(proof_code, miner_hotkey, salt)
-    return expected == commitment
+    if len(commitment) != len(expected):
+        return False
+    return hmac.compare_digest(expected, commitment)

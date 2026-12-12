@@ -4,8 +4,18 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AxiomNet Control Room — Bittensor Lean 4 Formal Verification Subnet</title>
-  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="/assets/arena.css" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23070b14'/%3E%3Cpath d='M8 22 L16 6 L24 22' fill='none' stroke='%2322d3ee' stroke-width='2.5'/%3E%3C/svg%3E" />
   <style>
+    .hidden { display: none !important; }
+    #tab-arena, #tab-arena section, #mutatedBadge {
+      min-width: 0;
+      max-width: 100%;
+    }
+    #mutatedBadge {
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
     body {
       background: radial-gradient(circle at 15% 10%, rgba(6, 182, 212, 0.12), transparent 36%),
                   radial-gradient(circle at 85% 0%, rgba(16, 185, 129, 0.10), transparent 32%),
@@ -37,8 +47,8 @@
         <h1 class="text-2xl md:text-3xl font-bold mt-2 tracking-tight text-white">
           AxiomNet <span class="text-cyan-400">Formal Verification Control Room</span>
         </h1>
-        <p class="text-sm text-slate-400 mt-1">
-          Zero-GPU Lean 4 (`--trust=0`) · Commit-Reveal &amp; Alpha-AST Anti-Cheat · Solidity CI Gate · dTAO Flywheel
+        <p id="heroSubtitle" class="text-sm text-slate-400 mt-1">
+          Checking whether the Lean 4 kernel is available…
         </p>
       </div>
       <div class="flex flex-wrap items-center gap-3">
@@ -67,6 +77,7 @@
         4. dTAO Economics &amp; Testnet Hub
       </button>
     </nav>
+    <div id="errorBanner" class="hidden rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-200 text-sm p-3"></div>
 
     <!-- ==================== TAB 1: LIVE PROOF ARENA ==================== -->
     <div id="tab-arena" class="space-y-6">
@@ -85,7 +96,7 @@
           </div>
           <div id="theoremDesc" class="text-xs text-slate-300 bg-slate-900/70 rounded-xl p-3 border border-slate-800"></div>
           <div>
-            <div class="flex items-center justify-between mb-1">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-1 min-w-0">
               <span class="text-xs text-slate-400">Validator Broadcast (`FormalTheoremSynapse`)</span>
               <span id="mutatedBadge" class="text-[11px] mono text-amber-300"></span>
             </div>
@@ -118,12 +129,12 @@
           <div class="flex gap-2">
             <button onclick="loadSandboxPreset('valid')" class="px-3 py-1.5 text-xs rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 cursor-pointer">Load Valid</button>
             <button onclick="loadSandboxPreset('sorry')" class="px-3 py-1.5 text-xs rounded-lg bg-slate-800 hover:bg-slate-700 text-rose-300 border border-slate-700 cursor-pointer">Test `sorry` Cheat</button>
-            <button onclick="verifyCustomProof()" class="px-4 py-1.5 text-xs font-semibold rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer">Verify in Kernel</button>
+            <button id="verifyBtn" onclick="verifyCustomProof()" class="px-4 py-1.5 text-xs font-semibold rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer">Verify Proof</button>
           </div>
         </div>
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <textarea id="sandboxInput" rows="8" class="mono text-xs w-full rounded-xl bg-slate-950 border border-slate-800 p-3 text-slate-100 focus:outline-none focus:border-cyan-400"></textarea>
-          <pre id="sandboxOutput" class="mono text-xs rounded-xl bg-slate-950 border border-slate-800 p-3 text-slate-300 overflow-x-auto max-h-56">Click "Verify in Kernel" to audit Lean 4 source...</pre>
+          <pre id="sandboxOutput" class="mono text-xs rounded-xl bg-slate-950 border border-slate-800 p-3 text-slate-300 overflow-x-auto max-h-56">Click "Verify Proof". If Lean 4 is not installed, the result is a deterministic simulation, not a kernel check.</pre>
         </div>
       </section>
     </div>
@@ -240,6 +251,7 @@
             <div class="mono text-slate-400 leading-relaxed">
               • Protocol: `FormalTheoremSynapse` + `subtensor.set_weights` (drand timelock)<br/>
               • Verifier CI: GitHub Actions compiling all 15 `.lean` specs under real `lean --trust=0`<br/>
+              • Testnet NetUID: not assigned here. Set NETUID only after `btcli subnet create` prints one.<br/>
               • Agent Integration: `python -m axiomnet.mcp.server` (6 MCP tools including Solidity CI Gate)
             </div>
           </div>
@@ -252,6 +264,34 @@
     let theorems = [];
     let solPresets = [];
     let currentEpoch = 1;
+    let kernelChecked = false;
+
+    function escapeHtml(value) {
+      return String(value)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function showError(message) {
+      const banner = document.getElementById("errorBanner");
+      banner.textContent = message;
+      banner.classList.remove("hidden");
+    }
+
+    function clearError() {
+      document.getElementById("errorBanner").classList.add("hidden");
+    }
+
+    async function readJson(res) {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const detail = data.detail || res.statusText || "Request failed";
+        throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+      }
+      return data;
+    }
 
     const STATUS_STYLES = {
       WINNER: "bg-emerald-500/20 text-emerald-300 border-emerald-500/40",
@@ -272,13 +312,17 @@
     }
 
     async function init() {
-      const h = await (await fetch("/api/health")).json();
-      document.getElementById("backendBadge").textContent = h.verification_backend === "lean4_cli"
+      const h = await readJson(await fetch("/api/health"));
+      kernelChecked = h.kernel_checked === true && h.verification_backend === "lean4_cli";
+      document.getElementById("backendBadge").textContent = kernelChecked
         ? "Lean 4 CLI Kernel (--trust=0)"
-        : "Deterministic Lean Verifier Sim";
+        : "Deterministic simulation (not a Lean kernel check)";
+      document.getElementById("heroSubtitle").textContent =
+        `${h.verification_note} Commit-Reveal, Alpha-AST anti-cheat, Solidity CI Gate, and the dTAO flywheel still run.`;
+      document.getElementById("verifyBtn").textContent = kernelChecked ? "Verify in Kernel" : "Run Deterministic Simulation";
       document.getElementById("benchCountBadge").textContent = `${h.benchmark_count} Invariants + Disproofs`;
 
-      theorems = (await (await fetch("/api/theorems")).json()).theorems;
+      theorems = (await readJson(await fetch("/api/theorems"))).theorems;
       const select = document.getElementById("theoremSelect");
       theorems.forEach(t => {
         const opt = document.createElement("option");
@@ -287,7 +331,7 @@
         select.appendChild(opt);
       });
 
-      solPresets = (await (await fetch("/api/solidity-presets")).json()).presets;
+      solPresets = (await readJson(await fetch("/api/solidity-presets"))).presets;
       const solSel = document.getElementById("solPresetSelect");
       solPresets.forEach(p => {
         const opt = document.createElement("option");
@@ -300,6 +344,8 @@
       onSolPresetChange();
       await runEpoch(false);
     }
+
+    init().catch((err) => showError(err.message || String(err)));
 
     function onTheoremChange() {
       const id = document.getElementById("theoremSelect").value;
@@ -326,25 +372,38 @@
 
     async function verifyCustomProof() {
       const code = document.getElementById("sandboxInput").value;
-      const res = await fetch("/api/verify", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ proof_code: code })
-      });
-      document.getElementById("sandboxOutput").textContent = JSON.stringify(await res.json(), null, 2);
+      try {
+        const data = await readJson(await fetch("/api/verify", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ proof_code: code })
+        }));
+        clearError();
+        document.getElementById("sandboxOutput").textContent = JSON.stringify(data, null, 2);
+      } catch (err) {
+        showError(err.message || String(err));
+      }
     }
 
     async function runEpoch(increment = true) {
       if (increment) currentEpoch += 1;
       document.getElementById("epochDisplay").textContent = `Epoch #${currentEpoch}`;
       const id = document.getElementById("theoremSelect").value;
+      if (!id) return;
       const mutate = document.getElementById("mutateToggle").checked;
 
-      const report = await (await fetch("/api/epoch", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ theorem_id: id, epoch: currentEpoch, mutate })
-      })).json();
+      let report;
+      try {
+        report = await readJson(await fetch("/api/epoch", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ theorem_id: id, epoch: currentEpoch, mutate })
+        }));
+        clearError();
+      } catch (err) {
+        showError(err.message || String(err));
+        return;
+      }
 
       document.getElementById("challengeCode").textContent = report.lean_challenge;
       document.getElementById("mutatedBadge").textContent = mutate
@@ -357,20 +416,21 @@
         const cls = STATUS_STYLES[m.status] || "bg-slate-800 text-slate-300 border-slate-700";
         const card = document.createElement("div");
         card.className = "rounded-xl bg-slate-900/90 border border-slate-800 p-3.5 space-y-2";
+        const assurance = m.verification && m.verification.kernel_checked ? "lean --trust=0" : "simulation, not a kernel check";
         card.innerHTML = `
           <div class="flex items-center justify-between gap-2">
             <div>
-              <div class="text-sm font-semibold text-white">UID ${m.uid} · ${m.miner_name}</div>
-              <div class="text-[11px] mono text-slate-400">AST=${m.verification.ast_hash.slice(0, 12)}… · ${m.verification.compile_ms}ms</div>
+              <div class="text-sm font-semibold text-white">UID ${m.uid} · ${escapeHtml(m.miner_name)}</div>
+              <div class="text-[11px] mono text-slate-400">AST=${escapeHtml(m.verification.ast_hash.slice(0, 12))}… · ${m.verification.compile_ms}ms · ${assurance}</div>
             </div>
-            <span class="px-2 py-0.5 text-[11px] font-semibold rounded-md border ${cls}">${m.status}</span>
+            <span class="px-2 py-0.5 text-[11px] font-semibold rounded-md border ${cls}">${escapeHtml(m.status)}</span>
           </div>
           <div class="flex items-center justify-between text-xs text-slate-300 mono pt-1 border-t border-slate-800/80">
             <span>Golf=${m.proof_golf_factor.toFixed(2)}</span>
             <span>Uniq=${m.uniqueness_factor.toFixed(1)}</span>
             <span class="text-cyan-300 font-bold">w=${m.normalized_weight.toFixed(4)}</span>
           </div>
-          <div class="text-[11px] text-slate-400 leading-relaxed">${m.audit_notes.join(" · ")}</div>
+          <div class="text-[11px] text-slate-400 leading-relaxed">${escapeHtml(m.audit_notes.join(" · "))}</div>
         `;
         cards.appendChild(card);
       });
@@ -384,7 +444,7 @@
         const row = document.createElement("div");
         row.innerHTML = `
           <div class="flex justify-between text-xs mb-1">
-            <span class="text-slate-300">UID ${m.uid} (${m.miner_name})</span>
+            <span class="text-slate-300">UID ${m.uid} (${escapeHtml(m.miner_name)})</span>
             <span class="mono text-cyan-300">${pct}%</span>
           </div>
           <div class="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
@@ -398,17 +458,28 @@
 
     async function runSolidityGate() {
       const solidity_code = document.getElementById("solCodeInput").value;
-      const cert = await (await fetch("/api/extract-solidity", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ solidity_code })
-      })).json();
+      let cert;
+      try {
+        cert = await readJson(await fetch("/api/extract-solidity", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ solidity_code })
+        }));
+        clearError();
+      } catch (err) {
+        showError(err.message || String(err));
+        return;
+      }
 
       const badge = document.getElementById("certVerdictBadge");
-      badge.textContent = `${cert.verdict} (${cert.certificate_id})`;
+      const simulated = cert.verification && cert.verification.kernel_checked === false && cert.verdict !== "VERIFICATION_FAILED";
+      const suffix = simulated ? "simulation, not a Lean kernel check" : cert.certificate_id;
+      badge.textContent = `${cert.verdict} (${suffix})`;
       badge.className = cert.verdict === "VULNERABILITY_PROVEN"
         ? "px-2.5 py-1 text-xs font-semibold rounded-lg bg-rose-500/20 text-rose-300 border border-rose-500/40 mono"
-        : "px-2.5 py-1 text-xs font-semibold rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 mono";
+        : cert.verdict === "MATHEMATICALLY_VERIFIED"
+          ? "px-2.5 py-1 text-xs font-semibold rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 mono"
+          : "px-2.5 py-1 text-xs font-semibold rounded-lg bg-amber-500/20 text-amber-200 border border-amber-500/40 mono";
 
       document.getElementById("certSummary").textContent = `[${cert.invariant_type}] ${cert.summary}`;
       document.getElementById("certLeanProof").textContent = cert.verified_proof;
@@ -450,11 +521,18 @@
     async function runStressLab() {
       const sybil_clones = Number(document.getElementById("sybilSlider").value);
       const enable_drand = document.getElementById("drandToggle").checked;
-      const data = await (await fetch("/api/stress-test", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ epochs: 20, sybil_clones, enable_drand })
-      })).json();
+      let data;
+      try {
+        data = await readJson(await fetch("/api/stress-test", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ epochs: 20, sybil_clones, enable_drand })
+        }));
+        clearError();
+      } catch (err) {
+        showError(err.message || String(err));
+        return;
+      }
 
       document.getElementById("sybilFinalText").textContent =
         `Honest: +${data.sybil.summary.honest_final_net_tao} TAO | Sybil: ${data.sybil.summary.sybil_final_net_tao} TAO`;
@@ -483,16 +561,23 @@
       document.getElementById("dtaoFeeVal").textContent = `$${fee_per_pr_usd}`;
       document.getElementById("dtaoSplitVal").textContent = `${buyback_pct}%`;
 
-      const res = await (await fetch("/api/dtao-calc", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          protocols_count,
-          monthly_prs_per_protocol,
-          fee_per_pr_usd,
-          buyback_ratio: buyback_pct / 100.0
-        })
-      })).json();
+      let res;
+      try {
+        res = await readJson(await fetch("/api/dtao-calc", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            protocols_count,
+            monthly_prs_per_protocol,
+            fee_per_pr_usd,
+            buyback_ratio: buyback_pct / 100.0
+          })
+        }));
+        clearError();
+      } catch (err) {
+        showError(err.message || String(err));
+        return;
+      }
       const m = res.metrics;
       const items = [
         ["Monthly Audits", m.monthly_verifications.toLocaleString(), "text-white"],
@@ -510,7 +595,7 @@
       `).join("");
     }
 
-    init();
+    /* init() is started above, after readJson is defined. */
   </script>
 </body>
 </html>

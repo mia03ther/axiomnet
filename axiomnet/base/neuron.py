@@ -18,13 +18,33 @@ except ImportError:  # pragma: no cover
 class NeuronConfig:
     """Runtime configuration for AxiomNet Miner or Validator neurons."""
 
-    netuid: int = 1
+    netuid: Optional[int] = None
     network: str = "test"  # "test" | "finney" | "local"
     wallet_name: str = "default"
     wallet_hotkey: str = "default"
     axon_port: int = 8091
     epoch_length_sec: int = 12
     local_demo: bool = False
+
+
+def require_explicit_netuid(netuid: Optional[int], *, local_demo: bool) -> Optional[int]:
+    """Reject live startup when no subnet id was provided.
+
+    AxiomNet does not invent a Testnet NetUID. Local demos may omit it.
+    Callers that already know the id assigned by ``btcli subnet create`` pass it through.
+    """
+    if local_demo:
+        return netuid
+    if netuid is None:
+        raise ValueError(
+            "Refusing to start without --netuid. Pass the Testnet NetUID assigned when the subnet was created. "
+            "AxiomNet does not invent a Testnet NetUID."
+        )
+    if netuid < 0:
+        raise ValueError(
+            f"Invalid netuid {netuid}. NetUID must be the non-negative integer assigned at subnet creation."
+        )
+    return netuid
 
 
 class BittensorBridge:
@@ -43,6 +63,11 @@ class BittensorBridge:
         self.uid: Optional[int] = None
 
         if not config.local_demo and HAS_BITTENSOR:
+            if config.netuid is None:
+                raise ValueError(
+                    "Refusing to connect without a NetUID. Pass the id assigned when the subnet was created. "
+                    "AxiomNet does not invent a Testnet NetUID."
+                )
             self.wallet = bt.Wallet(name=config.wallet_name, hotkey=config.wallet_hotkey)
             self.subtensor = bt.Subtensor(network=config.network)
             self.metagraph = self.subtensor.metagraph(netuid=config.netuid)

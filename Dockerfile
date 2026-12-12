@@ -6,6 +6,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certifi
 # Install Lean 4 stable via elan for deterministic --trust=0 proof compilation
 RUN curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain leanprover/lean4:stable
 ENV PATH="/root/.elan/bin:${PATH}"
+ENV PYTHONUTF8=1
+ENV PYTHONIOENCODING=utf-8
 
 COPY requirements.txt pyproject.toml ./
 RUN pip install --no-cache-dir -r requirements.txt

@@ -9,8 +9,10 @@ from typing import Optional
 import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
+from axiomnet import __version__
 from axiomnet.analytics.stress_test import (
     compute_dtao_flywheel,
     run_sybil_stress_test,
@@ -19,75 +21,89 @@ from axiomnet.analytics.stress_test import (
 from axiomnet.base.neuron import HAS_BITTENSOR
 from axiomnet.benchmarks import get_benchmark, load_benchmarks
 from axiomnet.validator.forward import run_simulated_epoch
+from axiomnet.console import configure_stdio
 from axiomnet.verifier.lean_kernel import _detect_lean_binary, verify_lean_submission
 from axiomnet.verifier.mutator import mutate_theorem
 from axiomnet.verifier.solidity_extractor import SOLIDITY_PRESETS, extract_and_certify_solidity
 
-_WEB_INDEX = Path(__file__).resolve().parent.parent.parent / "web" / "index.html"
+_WEB_DIR = Path(__file__).resolve().parent.parent.parent / "web"
+_WEB_INDEX = _WEB_DIR / "index.html"
+
+SIMULATION_HEALTH_NOTE = (
+    "Lean 4 toolchain is unavailable. Verification is a deterministic simulation, not a Lean kernel check."
+)
+KERNEL_HEALTH_NOTE = "Lean 4 CLI is executing --trust=0 kernel checks."
 
 app = FastAPI(
     title="AxiomNet Control Room & Proof Arena",
     description="Decentralized AI x Lean 4 Formal Verification Subnet on Bittensor",
-    version="0.2.0",
+    version=__version__,
 )
 
 
 class MutateRequest(BaseModel):
-    theorem_id: str
-    epoch: int = 1
+    theorem_id: str = Field(min_length=1, max_length=128)
+    epoch: int = Field(default=1, ge=0, le=100_000)
 
 
 class VerifyRequest(BaseModel):
-    proof_code: str
-    expected_statement: Optional[str] = None
-    max_compile_ms: int = 3000
+    proof_code: str = Field(min_length=1, max_length=200_000)
+    expected_statement: Optional[str] = Field(default=None, max_length=200_000)
+    max_compile_ms: int = Field(default=3000, ge=50, le=120_000)
 
 
 class EpochRequest(BaseModel):
     theorem_id: str = "erc4626_solvency"
-    epoch: int = 1
+    epoch: int = Field(default=1, ge=0, le=100_000)
     mutate: bool = True
-    max_compile_ms: int = 3000
+    max_compile_ms: int = Field(default=3000, ge=50, le=120_000)
 
 
 class SolidityExtractRequest(BaseModel):
-    solidity_code: str
-    max_compile_ms: int = 3000
+    solidity_code: str = Field(min_length=1, max_length=200_000)
+    max_compile_ms: int = Field(default=3000, ge=50, le=120_000)
 
 
 class StressTestRequest(BaseModel):
-    epochs: int = 20
-    sybil_clones: int = 10
+    epochs: int = Field(default=20, ge=1, le=60)
+    sybil_clones: int = Field(default=10, ge=1, le=50)
     enable_drand: bool = True
 
 
 class DtaoCalcRequest(BaseModel):
-    protocols_count: int = 40
-    monthly_prs_per_protocol: int = 25
-    fee_per_pr_usd: float = 18.0
-    buyback_ratio: float = 0.70
-    alpha_price_usd: float = 1.25
+    protocols_count: int = Field(default=40, ge=1, le=10_000)
+    monthly_prs_per_protocol: int = Field(default=25, ge=1, le=1_000)
+    fee_per_pr_usd: float = Field(default=18.0, gt=0, le=5_000)
+    buyback_ratio: float = Field(default=0.70, ge=0.1, le=0.95)
+    alpha_price_usd: float = Field(default=1.25, gt=0, le=1_000_000)
 
 
 @app.get("/", response_class=HTMLResponse)
-def serve_arena() -> str:
+def serve_arena() -> HTMLResponse:
     """Serve the interactive 4-tab Proof Arena & Control Room web app."""
     if not _WEB_INDEX.exists():
         raise HTTPException(status_code=404, detail="web/index.html not found")
-    return _WEB_INDEX.read_text(encoding="utf-8")
+    return HTMLResponse(
+        _WEB_INDEX.read_text(encoding="utf-8"),
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.get("/api/health")
 def health() -> dict:
     """Return active verification backend, benchmark count, and Bittensor SDK readiness."""
     lean_bin = _detect_lean_binary()
+    kernel = bool(lean_bin)
     return {
         "status": "ok",
-        "version": "0.2.0",
-        "verification_backend": "lean4_cli" if lean_bin else "deterministic_sim",
+        "version": __version__,
+        "verification_backend": "lean4_cli" if kernel else "deterministic_sim",
         "lean_binary": lean_bin,
+        "kernel_checked": kernel,
+        "verification_note": KERNEL_HEALTH_NOTE if kernel else SIMULATION_HEALTH_NOTE,
         "benchmark_count": len(load_benchmarks()),
         "bittensor_sdk_installed": HAS_BITTENSOR,
+        "testnet_netuid": None,
     }
 
 
@@ -171,8 +187,13 @@ def api_dtao_calc(req: DtaoCalcRequest) -> dict:
     )
 
 
+if _WEB_DIR.is_dir():
+    app.mount("/assets", StaticFiles(directory=_WEB_DIR), name="assets")
+
+
 def main() -> None:
     """Launch the AxiomNet Live Proof Arena web server."""
+    configure_stdio()
     uvicorn.run("axiomnet.api.server:app", host="127.0.0.1", port=8000, reload=False)
 
 

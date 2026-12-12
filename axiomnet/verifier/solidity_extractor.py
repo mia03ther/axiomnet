@@ -98,6 +98,10 @@ contract BuggyFeeVault {
 ]
 
 
+def _has(pattern: str, text: str) -> bool:
+    return re.search(pattern, text, flags=re.IGNORECASE) is not None
+
+
 def _extract_contract_and_fn(solidity_code: str) -> tuple[str, str]:
     c_match = re.search(r"\bcontract\s+([A-Za-z_][A-Za-z0-9_]*)", solidity_code)
     f_match = re.search(r"\bfunction\s+([A-Za-z_][A-Za-z0-9_]*)", solidity_code)
@@ -120,11 +124,22 @@ def extract_solidity_to_lean_spec(solidity_code: str) -> Dict[str, str]:
     theorem statement ready for AxiomNet miner competition.
     """
     cleaned = _strip_solidity_comments(solidity_code)
+    if not cleaned.strip() or not _has(r"\bcontract\b", cleaned):
+        return {
+            "contract_name": "",
+            "function_name": "",
+            "invariant_type": "UNRECOGNIZED",
+            "summary": "No Solidity contract declaration was found, so no invariant was certified.",
+            "lean_statement": "",
+        }
+
     contract, fn = _extract_contract_and_fn(cleaned)
     safe_id = re.sub(r"[^A-Za-z0-9_]", "_", f"{contract}_{fn}").lower()
     lower = cleaned.lower()
 
-    if "unchecked" in lower and ("bal - fee" in lower or "fee" in lower) and "require(fee <=" not in lower:
+    unchecked_fee = _has(r"\bunchecked\b", lower) and _has(r"\bbal\s*-\s*fee\b", lower)
+    fee_guard = _has(r"require\s*\(\s*fee\s*<=", lower)
+    if unchecked_fee and not fee_guard:
         return {
             "contract_name": contract,
             "function_name": fn,
@@ -138,7 +153,7 @@ def extract_solidity_to_lean_spec(solidity_code: str) -> Dict[str, str]:
             ),
         }
 
-    if "transfer" in lower and ("balanceof" in lower or "recipient" in lower or "to" in lower):
+    if _has(r"\bfunction\s+transfer\b", lower) and _has(r"\bbalanceof\b", lower):
         return {
             "contract_name": contract,
             "function_name": fn,
@@ -154,7 +169,7 @@ def extract_solidity_to_lean_spec(solidity_code: str) -> Dict[str, str]:
             ),
         }
 
-    if "swap" in lower or ("reservein" in lower and "reserveout" in lower):
+    if _has(r"\bfunction\s+swap\b", lower) or (_has(r"\breservein\b", lower) and _has(r"\breserveout\b", lower)):
         return {
             "contract_name": contract,
             "function_name": fn,
@@ -171,7 +186,7 @@ def extract_solidity_to_lean_spec(solidity_code: str) -> Dict[str, str]:
             ),
         }
 
-    if "repay" in lower or ("debt" in lower and "collateral" in lower):
+    if _has(r"\brepay\b", lower) or (_has(r"\bdebt\b", lower) and _has(r"\bcollateral\b", lower)):
         return {
             "contract_name": contract,
             "function_name": fn,
@@ -213,6 +228,38 @@ def extract_and_certify_solidity(solidity_code: str, max_compile_ms: int = 10000
     verify via zero-trust Lean 4 verifier, and issue a Formal Verification Certificate.
     """
     spec = extract_solidity_to_lean_spec(solidity_code)
+    if spec["invariant_type"] == "UNRECOGNIZED" or not spec["lean_statement"].strip():
+        sol_hash = hashlib.sha256(solidity_code.encode("utf-8")).hexdigest()
+        issued_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        return {
+            "certificate_id": "AXM-NONE",
+            "verdict": "VERIFICATION_FAILED",
+            "contract_name": spec["contract_name"],
+            "function_name": spec["function_name"],
+            "invariant_type": spec["invariant_type"],
+            "summary": spec["summary"],
+            "solidity_sha256": sol_hash,
+            "lean_statement": "",
+            "verified_proof": "",
+            "prover_strategy": "not_run",
+            "verification": {
+                "valid": False,
+                "backend": "anti_cheat_sanitizer",
+                "compile_ms": 0.0,
+                "theorem_name": "unknown_theorem",
+                "ast_hash": "",
+                "token_length": 0,
+                "tactic_steps": 0,
+                "axioms_used": [],
+                "errors": [spec["summary"]],
+                "kernel_checked": False,
+                "assurance": "rejected_before_kernel",
+                "note": spec["summary"],
+            },
+            "issued_at_utc": issued_at,
+            "attestation_signature": "",
+        }
+
     prover = NeuroSymbolicProver()
     solved = prover.solve(spec["lean_statement"], max_compile_ms=max_compile_ms)
     ver = verify_lean_submission(

@@ -52,14 +52,14 @@ def score_epoch_submissions(
     Evaluate all miner submissions for an epoch and compute Yuma-ready weights.
 
     Pipeline:
-      1. Sort by Phase-1 commit timestamp (Earliest-Commit wins ties/clones).
+      1. Sort by Phase-1 commit timestamp, then UID (earliest commit wins ties/clones).
       2. Verify Phase-2 Reveal matches Phase-1 Commitment hash.
       3. Run Zero-Trust Lean 4 verifier (`sorryAx` check, axiom whitelist, compile timeout).
       4. Run Alpha-Normalized AST structural clone detection against earlier valid proofs.
       5. Apply Proof-Golf compactness bonus: `0.70 + 0.30 * (L_min / L_i)`.
       6. Normalize weights to sum to 1.0 across passing non-clone miners.
     """
-    ordered = sorted(submissions, key=lambda s: s.commit_timestamp)
+    ordered = sorted(submissions, key=lambda s: (s.commit_timestamp, s.uid))
     pre_results: List[Dict[str, object]] = []
     accepted_proofs: List[MinerSubmission] = []
 
@@ -137,7 +137,14 @@ def score_epoch_submissions(
             continue
 
         accepted_proofs.append(sub)
-        notes.append(f"Verified cleanly via `{ver.backend}` in {ver.compile_ms}ms")
+        if ver.backend == "deterministic_sim":
+            notes.append(
+                f"Simulation accepted in {ver.compile_ms}ms. Lean 4 kernel did not run."
+            )
+        elif ver.backend == "lean4_cli":
+            notes.append(f"Verified with lean --trust=0 in {ver.compile_ms}ms")
+        else:
+            notes.append(f"Verified cleanly via `{ver.backend}` in {ver.compile_ms}ms")
         pre_results.append(
             {
                 "sub": sub,
@@ -190,14 +197,22 @@ def score_epoch_submissions(
             )
         )
 
-    total_raw = sum(m.raw_score for m in evaluated)
-    if total_raw > 0:
-        best_uid = max(evaluated, key=lambda m: m.raw_score).uid
-        for m in evaluated:
-            m.normalized_weight = round(m.raw_score / total_raw, 4)
-            if m.uid == best_uid and m.raw_score > 0:
-                m.status = "WINNER"
+    _assign_normalized_weights(evaluated)
 
     # Re-sort by uid for deterministic Yuma weight vector alignment
     evaluated.sort(key=lambda m: m.uid)
     return evaluated
+
+
+def _assign_normalized_weights(evaluated: List[EvaluatedMiner]) -> None:
+    """Scale raw scores to a 4-decimal weight vector that sums to 1."""
+    total_raw = sum(m.raw_score for m in evaluated)
+    if total_raw <= 0:
+        return
+    winner = max(evaluated, key=lambda m: m.raw_score)
+    for m in evaluated:
+        m.normalized_weight = round(m.raw_score / total_raw, 4)
+        if m.uid == winner.uid and m.raw_score > 0:
+            m.status = "WINNER"
+    drift = round(1.0 - sum(m.normalized_weight for m in evaluated), 4)
+    winner.normalized_weight = round(max(0.0, winner.normalized_weight + drift), 4)

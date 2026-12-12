@@ -20,6 +20,35 @@ class MutatedTheorem:
     signature_hash: str
 
 
+def _inject_epoch_guard(source: str, tag: str, seed_offset: int) -> str:
+    """Insert an epoch nonce hypothesis without changing the proof goal.
+
+    Theorems with binders use the final ``) :`` before the goal. Red-team
+    disproofs are declared as ``theorem name :`` and need the same guard so
+    a memorized statement from another epoch does not match.
+    """
+    if "(h_epoch_guard :" in source:
+        return source
+    guard_lines = (
+        f")\n  (epoch_nonce_{tag} : Nat)\n"
+        f"  (h_epoch_guard : epoch_nonce_{tag} >= {seed_offset}) :\n"
+    )
+    updated, count = re.subn(r"\)\s*:\s*\n", guard_lines, source, count=1)
+    if count:
+        return updated
+    updated, count = re.subn(
+        r"(\btheorem\s+[A-Za-z_][A-Za-z0-9_']*)\s*:\s*\n",
+        lambda match: (
+            f"{match.group(1)}\n"
+            f"  (epoch_nonce_{tag} : Nat)\n"
+            f"  (h_epoch_guard : epoch_nonce_{tag} >= {seed_offset}) :\n"
+        ),
+        source,
+        count=1,
+    )
+    return updated if count else source
+
+
 def mutate_theorem(
     base_id: str,
     lean_statement: str,
@@ -49,15 +78,7 @@ def mutate_theorem(
             count=1,
         )
 
-    # Inject an epoch-specific structural guard parameter when theorem declares `: Nat)`
-    # while keeping mathematical equivalence so honest `omega` / arithmetic solvers adapt cleanly.
-    if "(h_epoch_guard :" not in mutated and ":=\n  by" not in mutated:
-        mutated = re.sub(
-            r"\)\s*:\s*\n",
-            f")\n  (epoch_nonce_{tag} : Nat)\n  (h_epoch_guard : epoch_nonce_{tag} >= {seed_offset}) :\n",
-            mutated,
-            count=1,
-        )
+    mutated = _inject_epoch_guard(mutated, tag=tag, seed_offset=seed_offset)
 
     sig_hash = hashlib.sha256(mutated.encode("utf-8")).hexdigest()[:16]
     return MutatedTheorem(

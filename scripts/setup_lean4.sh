@@ -8,6 +8,10 @@ if ! command -v elan >/dev/null 2>&1; then
 fi
 
 export PATH="$HOME/.elan/bin:$PATH"
+if locale -a 2>/dev/null | grep -qiE '^c\.utf-?8$'; then
+  export LANG="${LANG:-C.UTF-8}"
+  export LC_ALL="${LC_ALL:-C.UTF-8}"
+fi
 lean --version
 echo "Verifying built-in Lean 4 benchmark theorems..."
 for f in benchmarks/theorems/*.lean; do

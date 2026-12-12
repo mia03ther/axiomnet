@@ -141,9 +141,11 @@ def _strip_proof_to_sorry(full_lean_source: str) -> str:
 def load_benchmarks() -> List[BenchmarkTheorem]:
     """Load all benchmark `.lean` theorem specifications from disk."""
     items: List[BenchmarkTheorem] = []
+    missing: List[str] = []
     for theorem_id, meta in _CATALOG_META.items():
         path = _THEOREMS_DIR / f"{theorem_id}.lean"
         if not path.exists():
+            missing.append(theorem_id)
             continue
         full_src = path.read_text(encoding="utf-8").strip()
         items.append(
@@ -158,6 +160,8 @@ def load_benchmarks() -> List[BenchmarkTheorem]:
                 reference_proof=full_src,
             )
         )
+    if missing:
+        raise FileNotFoundError("Missing Lean benchmark files: " + ", ".join(missing))
     return items
 
 
