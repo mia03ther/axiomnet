@@ -50,6 +50,18 @@ def test_simulation_does_not_pretend_to_be_a_kernel() -> None:
     assert "kernel" in result.note.lower()
 
 
+def test_require_lean_flag_still_allows_explicit_simulation(monkeypatch) -> None:
+    monkeypatch.setenv("AXIOMNET_REQUIRE_LEAN_CLI", "1")
+    bench = get_benchmark("erc4626_solvency")
+    simulated = verify_lean_submission(
+        bench.reference_proof,
+        expected_statement=bench.lean_statement,
+        prefer_cli=False,
+    )
+    assert simulated.backend == "deterministic_sim"
+    assert simulated.kernel_checked is False
+
+
 def test_simulation_rejects_tampered_goal_and_renamed_theorem() -> None:
     bench = get_benchmark("erc4626_solvency")
     tampered = bench.reference_proof.replace(

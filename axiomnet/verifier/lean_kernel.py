@@ -245,7 +245,9 @@ def verify_lean_submission(
         )
 
     lean_bin = _detect_lean_binary() if prefer_cli else None
-    if os.getenv("AXIOMNET_REQUIRE_LEAN_CLI", "").strip() == "1" and not lean_bin:
+    # REQUIRE forces the kernel only when the caller asked for the CLI.
+    # prefer_cli=False is an explicit simulation request and must stay one.
+    if prefer_cli and os.getenv("AXIOMNET_REQUIRE_LEAN_CLI", "").strip() == "1" and not lean_bin:
         raise RuntimeError("AXIOMNET_REQUIRE_LEAN_CLI=1 set, but `lean` binary was not found on PATH.")
     if lean_bin:
         valid, compile_ms, axioms, errors = _run_real_lean_cli(
