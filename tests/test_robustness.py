@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -22,6 +23,47 @@ from axiomnet.verifier.mutator import mutate_theorem
 from axiomnet.verifier.solidity_extractor import extract_and_certify_solidity
 
 ROOT = Path(__file__).resolve().parent.parent
+
+def _bash_executable() -> str:
+    """Return a bash that can run .sh files.
+
+    On Windows, `bash` on PATH is often the WSL launcher, which fails when no
+    Linux distribution is installed and also drops backslashes from the script
+    path. Prefer Git for Windows bash, and skip only when no usable bash exists.
+    """
+    if os.name != "nt":
+        return "bash"
+    roots = [
+        os.environ.get("PROGRAMFILES", r"C:\Program Files"),
+        os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"),
+        os.environ.get("LOCALAPPDATA", ""),
+    ]
+    candidates = []
+    for root in roots:
+        if not root:
+            continue
+        base = Path(root)
+        candidates.extend(
+            [
+                base / "Git" / "bin" / "bash.exe",
+                base / "Git" / "usr" / "bin" / "bash.exe",
+                base / "Programs" / "Git" / "bin" / "bash.exe",
+            ]
+        )
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    found = shutil.which("bash")
+    if found:
+        lowered = found.lower()
+        if "system32" not in lowered and "windowsapps" not in lowered:
+            return found
+    pytest.skip("no bash that can run shell scripts is available")
+
+
+def _bash_script(script: Path) -> str:
+    return script.as_posix()
+
 
 
 def _miner_cls():
@@ -180,7 +222,7 @@ def test_deploy_script_dry_run_never_invents_netuid() -> None:
     env["DRY_RUN"] = "1"
     env["NETUID"] = ""
     missing = subprocess.run(
-        ["bash", str(script)],
+        [_bash_executable(), _bash_script(script)],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -193,7 +235,7 @@ def test_deploy_script_dry_run_never_invents_netuid() -> None:
 
     env["NETUID"] = "abc"
     rejected = subprocess.run(
-        ["bash", str(script)],
+        [_bash_executable(), _bash_script(script)],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -205,7 +247,7 @@ def test_deploy_script_dry_run_never_invents_netuid() -> None:
 
     env["NETUID"] = "08"
     accepted = subprocess.run(
-        ["bash", str(script)],
+        [_bash_executable(), _bash_script(script)],
         cwd=ROOT,
         capture_output=True,
         text=True,
