@@ -164,14 +164,19 @@ class BittensorBridge:
         except Exception as exc:
             logger.debug("process_weights_for_netuid unavailable (%s); sending raw weights", exc)
 
-        result = self.subtensor.set_weights(
-            wallet=self.wallet,
-            netuid=self.config.netuid,
-            uids=uid_list,
-            weights=weight_list,
-            wait_for_inclusion=True,
-            wait_for_finalization=False,
-        )
+        if not uid_list:
+            return False, "no weights to set"
+        try:
+            result = self.subtensor.set_weights(
+                wallet=self.wallet,
+                netuid=self.config.netuid,
+                uids=uid_list,
+                weights=weight_list,
+                wait_for_inclusion=True,
+                wait_for_finalization=False,
+            )
+        except Exception as exc:  # RPC hiccups: report and retry on the next step
+            return False, f"set_weights raised {type(exc).__name__}: {exc}"
         ok, message = normalize_extrinsic_result(result)
         if ok:
             self._last_weights_ts = time.time()

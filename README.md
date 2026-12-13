@@ -90,8 +90,9 @@ Per task, every revealed submission goes through these steps in commit order. Sp
 
 | # | Check | Fails as | Payout |
 |---|---|---|---|
+| 0 | Reveal is text of at most 20,000 characters (nothing larger is parsed) | `REJECTED_COMPILE` | 0 |
 | 1 | Reveal matches the Phase-1 commitment (recomputed with the miner's **registered** hotkey) | `REJECTED_COMMIT` | 0 |
-| 2 | Static sanitizer: `sorry`, `admit`, `stop`, custom `axiom`, `native_decide`, `#exit`/`#print`, `set_option`, macros/notation/instances, imports | `REJECTED_AXIOM` | 0 |
+| 2 | Static sanitizer: `sorry`, `admit`, `stop`, custom `axiom`, `native_decide` / `decide +native`, `dbgTrace` / `panic!`, `#exit`/`#print`, `set_option`, macros/notation/instances, imports, any second declaration or command (`theorem`, `def`, `namespace`, ...) even when indented, unterminated comments | `REJECTED_AXIOM` | 0 |
 | 3 | One `theorem ... := by` whose statement equals the challenge (local names may differ) | `REJECTED_STATEMENT` | 0 |
 | 4 | Duplicate of an earlier eligible proof (same fingerprint after removing comments, renaming locals and dropping no-op tactics, or n-gram similarity >= 0.88), checked **before** compiling | `SLASHED_CLONE` | 0 |
 | 5 | Lean kernel accepts the validator's statement + the miner's tactic body; `#print axioms` lists only `propext`, `Classical.choice`, `Quot.sound` | `REJECTED_COMPILE` / `REJECTED_AXIOM` | 0 |
@@ -108,13 +109,16 @@ Per task, every revealed submission goes through these steps in commit order. Sp
 
 | Attack | Defence | Residual risk |
 |---|---|---|
-| `sorry`, custom axioms, `native_decide`, `stop` | sanitizer + kernel axiom audit (fails closed if the audit line is missing) | none known for core Lean |
+| `sorry`, custom axioms, `native_decide` / `decide +native`, `stop` | sanitizer + kernel axiom audit (fails closed if the audit line is missing); CI also attacks the kernel layer with the sanitizer switched off | none known for core Lean |
+| Fake the axiom audit (print `'t' does not depend on any axioms` from code that runs during checking, or end the file early) | the audit is read from Lean's message stream (stdout) only and the last line wins; `dbgTrace`/`panic!`/native code are forbidden; a missing audit, any error, `sorry` warning or runtime `PANIC` rejects | - |
 | Prove an easier statement under the same name | validator compiles **its own** statement; header check rejects it before Lean | statement must be written correctly by the subnet (see trust model) |
-| Change the meaning of the statement (`instance`, `notation`, `macro`, `set_option debug.skipKernelTC`) | forbidden statically; tactic lines must be indented, so no command can follow the proof | - |
+| Change the meaning of the statement (`instance`, `notation`, `macro`, `set_option debug.skipKernelTC`) | forbidden statically; tactic lines must be indented, and declaration/command keywords are rejected anywhere in the body (Lean commands may be indented, e.g. a `namespace` that redirects `#print axioms`) | - |
 | Copy another miner's proof (renamed, commented, `skip`-padded) | commit-reveal (copies can only start after the reveal) + fingerprint duplicate collapse | none for exact/disguised copies |
 | Sybil farm of *distinct* padded variants | padding makes proofs longer, so they can never win; together they can at most share the **20 %** pool | bounded at 20 % of a task |
 | Memorise the public benchmark proofs | secret-salted mutation makes statements unique and unpredictable; the shortest proof (not the first) wins | the current 15 benchmarks are easy; generated obligations are on the roadmap |
 | Validator weight copying | drand commit-reveal (chain feature) + cheap honest validation | depends on how fast weights change |
+| Stall or crash the validator (huge reveals, thousands of unclosed `/-`, non-ASCII commitments, unencodable salts, proofs that never finish) | 20,000-character cap, linear-time parsing, malformed fields rejected per miner (never an exception that voids the task), Lean in its own process group with the whole tree killed on timeout | Lean memory use is bounded only by the time budget |
+| Punish miners for the validator's own outage | a failed reveal query skips the task instead of scoring everyone 0; a failed scoreboard write never blocks `set_weights` | - |
 
 The [Attack & Incentive Lab](web/index.html) tab and `axiomnet/analytics/stress_test.py` compute these numbers with the real scorer and the real EMA code under stated assumptions; they are not scripted curves.
 
@@ -122,7 +126,7 @@ The [Attack & Incentive Lab](web/index.html) tab and `axiomnet/analytics/stress_
 
 ## Lean 4 trust model
 
-* **Checker owns the statement.** The Lean reference manual ("Validating Proofs") treats unreviewed AI proofs as potentially malicious and recommends checking them against a trusted challenge statement. AxiomNet never compiles the miner's statement: it re-attaches the miner's tactic body to the validator's challenge and audits axioms with `#print axioms`. The last audit line for the exact theorem name is used, and a missing line is a rejection.
+* **Checker owns the statement.** The Lean reference manual ("Validating Proofs") treats unreviewed AI proofs as potentially malicious and recommends checking them against a trusted challenge statement. AxiomNet never compiles the miner's statement: it re-attaches the miner's tactic body to the validator's challenge and audits axioms with `#print axioms`. The audit is read from Lean's message stream (stdout) only, the last line for the exact theorem name is used, and a missing line is a rejection. Code that runs while the proof is checked can only reach stderr, so it cannot forge the audit.
 * **One toolchain for all validators.** Validators must agree, so the toolchain is pinned in `lean-toolchain` (v4.36.0, which includes the 4.34 kernel hardening against crafted untrusted input). `/api/health` reports the installed version and whether it matches the pin.
 * **What is not covered yet.** Each validator trusts its local Lean binary. The next step is `lake comparator` with the external kernels shipped since Lean 4.35 (lean4lean, nanoda), which adds an independent-kernel replay. Statements are only as good as the challenge file: benchmarks are reviewed by hand and use core Lean only (no Mathlib, no custom definitions).
 
@@ -147,7 +151,7 @@ Criteria as listed on the HackQuest "Bittensor Global Subnet Hackathon" page.
 | Criterion | Where to look |
 |---|---|
 | Mechanism & Incentive Design | 80/20 rule, duplicate collapse before compile, EMA with difficulty: [reward.py](axiomnet/validator/reward.py), [scoreboard.py](axiomnet/validator/scoreboard.py), [MECHANISM_MATH.md](docs/MECHANISM_MATH.md) |
-| Technical Implementation | Lean runner with fail-closed audit ([lean_kernel.py](axiomnet/verifier/lean_kernel.py)), ~100 tests, CI with the real kernel on Linux and simulation on Windows |
+| Technical Implementation | Lean runner with fail-closed audit and process-tree timeouts ([lean_kernel.py](axiomnet/verifier/lean_kernel.py)), 140 tests (including regression tests for every attack above), CI with the real kernel on Linux and simulation on Windows |
 | Miner-Validator Architecture | two-phase commit-reveal synapse ([protocol.py](axiomnet/protocol.py)), Axon handlers with blacklist/priority, validator loop that survives errors and respects rate limits |
 | Evaluation & Scoring Quality | deterministic kernel check, statement binding, attack corpus in `scripts/verify_benchmarks.py` |
 | Problem & Market Relevance | formal verification of DeFi invariants and bug disproofs; Solidity CI gate prototype; MCP for coding agents |
@@ -213,7 +217,6 @@ scripts/                                 setup_lean4.sh/.ps1, verify_benchmarks.
 web/index.html                           Control Room (single self-contained file)
 tests/                                   pytest suite
 lean-toolchain                           pinned Lean version
-demo-video-plan.html                     storyboard for the demo video
 ```
 
 ## Documentation
@@ -221,5 +224,5 @@ demo-video-plan.html                     storyboard for the demo video
 - [Mechanism specification](docs/MECHANISM_MATH.md)
 - [Proposal (中文 / English)](docs/PROPOSAL.md)
 - [Pitch deck & judge Q&A](docs/PITCH_DECK.md)
-- [Demo video plan](demo-video-plan.html) and [voice-over script](docs/VIDEO_SCRIPT.md)
+- [Demo video storyboard & voice-over script](docs/VIDEO_SCRIPT.md)
 - [Team workbench](docs/WORKBENCH_TASKS.md)

@@ -24,12 +24,12 @@ from axiomnet.benchmarks import get_benchmark, load_benchmarks
 from axiomnet.validator.forward import SIMULATED_MINERS, run_simulated_epoch
 from axiomnet.validator.reward import CLONE_SIMILARITY_THRESHOLD, RUNNER_UP_POOL, WINNER_SHARE
 from axiomnet.validator.scoreboard import DEFAULT_EMA_ALPHA, DIFFICULTY_MULTIPLIER, ScoreBoard
+from axiomnet.verifier.anti_cheat import MAX_PROOF_CHARS
 from axiomnet.verifier.lean_kernel import STANDARD_LEAN_AXIOMS, lean_status, verify_lean_submission
 from axiomnet.verifier.mutator import mutate_theorem
 from axiomnet.verifier.solidity_extractor import SOLIDITY_PRESETS, extract_and_certify_solidity
 
-MAX_PROOF_CHARS = 20_000
-MAX_SOLIDITY_CHARS = 50_000
+MAX_SOLIDITY_CHARS = 50_000  # MAX_PROOF_CHARS is shared with the validator (anti_cheat)
 
 _lock = threading.Lock()
 _board = ScoreBoard(alpha=0.3)  # faster EMA for an interactive demo (validators default to 0.1)

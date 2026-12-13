@@ -41,10 +41,18 @@ closes, nobody can copy a proof in time to commit it.
 
 For each revealed proof, in order of $(\tau_i, \text{SHA256}(\text{task\_id}|\text{hotkey}_i))$:
 
-1. **Sanitizer** (static, comment-stripped): rejects `sorry`, `sorryAx`, `admit`, `stop`,
-   `axiom`, `opaque`, `unsafe`, `partial`, `extern`/`implemented_by`, `native_decide` and
-   compiler-trust constants, any `#command`, `set_option`, `run_tac`/`run_cmd`/...,
-   `macro`/`syntax`/`notation`/`elab`, `instance`/`attribute`, `import`
+0. **Input bound**: the reveal must be UTF-8 text of at most 20,000 characters; anything
+   else is rejected unparsed $\Rightarrow$ `REJECTED_COMPILE`. Malformed commitments or
+   salts make only that miner's commit check fail (they never raise), so one hostile
+   reveal cannot void a task for everyone.
+1. **Sanitizer** (static, comment-stripped, linear time): rejects `sorry`, `sorryAx`,
+   `admit`, `stop`, `axiom`, `opaque`, `unsafe`, `partial`, `extern`/`implemented_by`,
+   native evaluation (`native_decide`, `decide +native`, compiler-trust constants),
+   runtime side effects (`dbgTrace`, `panic!`, `unsafe*`), any `#command`, `set_option`,
+   `run_tac`/`run_cmd`/..., `macro`/`syntax`/`notation`/`elab`, `instance`/`attribute`,
+   `import`, a second `theorem` or any declaration/command keyword (`def`, `namespace`,
+   `private`, `example`, ...) anywhere in the body (Lean commands may be indented, so
+   indentation alone does not end a proof), and unterminated block comments
    $\Rightarrow$ `REJECTED_AXIOM`.
 2. **Structure & statement binding**: exactly one `theorem ... := by` with nothing before
    it; every tactic line after the first is indented (no command can follow the proof);
@@ -59,14 +67,18 @@ For each revealed proof, in order of $(\tau_i, \text{SHA256}(\text{task\_id}|\te
    $\Rightarrow$ `SLASHED_CLONE`. A Sybil flood of copies therefore costs one kernel run.
 4. **Kernel check**: the validator compiles
    `challenge_header := by <b_i>` followed by `#print axioms <challenge_name>` with
-   `lean --trust=0` in an isolated temp directory, with a timeout. Accepted iff Lean
-   exits cleanly, prints no `declaration uses 'sorry'`, and the **last** audit line for the
-   exact theorem name lists only
+   `lean --trust=0` in an isolated temp directory, in its own process group with a
+   wall-clock timeout (the whole process tree is killed when it expires). Accepted iff
+   Lean exits cleanly, reports no error, no `declaration uses 'sorry'` and no runtime
+   `PANIC`, and the **last** audit line for the exact theorem name **on Lean's message
+   stream (stdout)** lists only
 
    $$\mathcal{A}_{ok} = \{\texttt{propext}, \texttt{Classical.choice}, \texttt{Quot.sound}\}$$
 
    A missing audit line, `sorryAx`, `Lean.ofReduceBool`, native-evaluation axioms or any
-   custom axiom $\Rightarrow$ rejection. Results are cached by the hash of the exact source.
+   custom axiom $\Rightarrow$ rejection. Text written to stderr (the only stream that
+   code running during elaboration can reach) is never accepted as the audit. Results are
+   cached by the hash of the exact source.
 
 Without a `lean` binary a *simulation* backend replaces step 4 with structural checks and
 marks results `kernel_checked=false`; live validators refuse to start in that mode.
@@ -98,11 +110,13 @@ and golf.
 
 ## 5. Aggregation across tasks and weights
 
-For every UID $u$ queried in task $t$ (non-responders count as payout 0):
+For every UID $u$ queried in task $t$ (non-responders count as payout 0; payouts are
+clamped to $[0, 1]$ and non-finite values count as 0):
 
 $$S_u \leftarrow (1-\alpha)\, S_u + \alpha \cdot m_{d(t)} \cdot \text{payout}_u, \qquad \alpha = 0.1,\quad m = \{\text{easy}: 1,\ \text{medium}: 1.5,\ \text{hard}: 2\}$$
 
-A UID whose registered hotkey changes is reset to 0. The weight vector is
+A UID whose registered hotkey changes is reset to 0. If the validator's own reveal query
+fails, the task is skipped rather than scored 0 for every miner. The weight vector is
 $w_u = S_u / \sum_v S_v$, submitted with `subtensor.set_weights` when the chain's
 `weights_rate_limit` allows (local timer fallback). With the subnet hyperparameter
 `commit_reveal_weights_enabled`, the chain timelock-encrypts weights with drand, so

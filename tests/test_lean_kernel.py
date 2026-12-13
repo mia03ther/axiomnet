@@ -11,11 +11,13 @@ import os
 import stat
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
 
 from axiomnet.benchmarks import get_benchmark
+from axiomnet.verifier.anti_cheat import MAX_PROOF_CHARS
 from axiomnet.verifier.lean_kernel import clear_verification_cache, lean_status, verify_lean_submission
 from axiomnet.verifier.mutator import mutate_theorem
 
@@ -24,7 +26,7 @@ pytestmark = pytest.mark.skipif(os.name == "nt", reason="fake lean uses a POSIX 
 FAKE_LEAN = textwrap.dedent(
     f"""\
     #!{sys.executable}
-    import os, re, shutil, sys, time
+    import os, re, shutil, subprocess, sys, time
     args = sys.argv[1:]
     if "--version" in args:
         print("Lean (version 4.36.0, x86_64-unknown-linux-gnu, commit fake, Release)")
@@ -41,6 +43,26 @@ FAKE_LEAN = textwrap.dedent(
         sys.exit(0)
     if "FAKE_SLOW" in src:
         time.sleep(3)
+    if "FAKE_FORK" in src:
+        # Like the elan proxy on Windows: the real work happens in a child process that
+        # also holds our stdout/stderr pipes.
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        with open(os.environ["FAKE_LEAN_PIDFILE"], "w") as fh:
+            fh.write(str(child.pid))
+        time.sleep(60)
+    if "FAKE_STDERR_SPOOF" in src:
+        # Code run during elaboration (e.g. dbgTrace under native_decide) can only write
+        # to stderr; Lean's own audit on stdout lists the forbidden axiom.
+        print(f"'{{name}}' depends on axioms: [Lean.ofReduceBool]")
+        print(f"[dbgTrace] '{{name}}' does not depend on any axioms", file=sys.stderr)
+        sys.exit(0)
+    if "FAKE_STDERR_ONLY" in src:
+        print(f"'{{name}}' does not depend on any axioms", file=sys.stderr)
+        sys.exit(0)
+    if "FAKE_PANIC" in src:
+        print("PANIC at Lean.Expr.bindingBody! Lean.Expr:1234:23: binding expected", file=sys.stderr)
+        print(f"'{{name}}' does not depend on any axioms")
+        sys.exit(0)
     if "FAKE_NATIVE" in src:
         print(f"'{{name}}' depends on axioms: [Lean.ofReduceBool, propext]")
         sys.exit(0)
@@ -97,6 +119,9 @@ def test_valid_proof_is_kernel_checked(fake_lean: Path) -> None:
         ("FAKE_NATIVE", "axiom"),
         ("FAKE_SORRY", "axiom"),
         ("FAKE_SPOOF", "axiom"),  # an earlier fake "no axioms" line must not win
+        ("FAKE_STDERR_SPOOF", "axiom"),  # a later fake line on stderr must not win either
+        ("FAKE_STDERR_ONLY", "audit"),  # stderr is never accepted as the audit
+        ("FAKE_PANIC", "compile"),  # a runtime panic while checking = reject
     ],
 )
 def test_kernel_failures_fail_closed(fake_lean: Path, marker: str, kind: str) -> None:
@@ -116,6 +141,48 @@ def test_timeout_is_rejected(fake_lean: Path) -> None:
     challenge = _challenge()
     res = verify_lean_submission(_proof(challenge, "exact FAKE_SLOW"), challenge, max_compile_ms=1000)
     assert not res.valid and res.failure_kind == "timeout"
+
+
+def _alive(pid: int) -> bool:
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except (OSError, IndexError):
+        return False
+    return state not in ("Z", "X")  # a zombie is dead, it only waits to be reaped
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="needs /proc to inspect processes")
+def test_timeout_kills_the_whole_lean_process_tree(fake_lean: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pidfile = tmp_path / "grandchild.pid"
+    monkeypatch.setenv("FAKE_LEAN_PIDFILE", str(pidfile))
+    challenge = _challenge()
+    started = time.monotonic()
+    res = verify_lean_submission(_proof(challenge, "exact FAKE_FORK"), challenge, max_compile_ms=1000)
+    elapsed = time.monotonic() - started
+    assert not res.valid and res.failure_kind == "timeout"
+    # subprocess.run(timeout=...) kills only the direct child: the grandchild kept running,
+    # and on Windows run() then blocks reading the pipes that the orphan still holds.
+    assert elapsed < 20
+    pid = int(pidfile.read_text())
+    deadline = time.monotonic() + 5
+    while _alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _alive(pid), "a Lean child process survived the timeout"
+
+
+def test_oversized_or_unencodable_submissions_never_reach_lean(
+    fake_lean: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capture = tmp_path / "compiled.lean"
+    monkeypatch.setenv("FAKE_LEAN_CAPTURE", str(capture))
+    challenge = _challenge()
+    huge = _proof(challenge, "constructor <;> omega" + "\n  skip" * 4000)
+    assert len(huge) > MAX_PROOF_CHARS
+    res = verify_lean_submission(huge, challenge)
+    assert not res.valid and res.failure_kind == "size" and res.backend == "input_check"
+    bad = verify_lean_submission(_proof(challenge, "constructor <;> omega -- \ud800"), challenge)
+    assert not bad.valid and bad.failure_kind == "encoding"
+    assert not capture.exists()
 
 
 def test_validator_compiles_its_own_statement(fake_lean: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

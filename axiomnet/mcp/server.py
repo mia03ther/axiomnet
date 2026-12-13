@@ -147,9 +147,11 @@ def _execute_tool(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         return asdict(report)
 
     if name == "run_stress_test":
-        epochs = int(arguments.get("epochs", 20))
+        # Same bounds as the HTTP API: an agent must not be able to wedge the server.
+        epochs = max(1, min(60, int(arguments.get("epochs", 20))))
+        clones = max(1, min(50, int(arguments.get("sybil_clones", 10))))
         return {
-            "sybil": run_sybil_stress_test(epochs=epochs, sybil_clones=int(arguments.get("sybil_clones", 10))),
+            "sybil": run_sybil_stress_test(epochs=epochs, sybil_clones=clones),
             "weight_copy": run_weight_copy_stress_test(epochs=epochs, enable_drand=bool(arguments.get("enable_drand", True))),
         }
 

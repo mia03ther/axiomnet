@@ -17,6 +17,7 @@ import hashlib
 import logging
 import secrets
 import sys
+import threading
 import typing
 from collections import OrderedDict
 from pathlib import Path
@@ -46,21 +47,36 @@ class AxiomNetMiner(BaseMinerNeuron):
         super().__init__(config)
         self.prover = NeuroSymbolicProver()
         self._cache: "OrderedDict[str, typing.Tuple[str, str, str]]" = OrderedDict()
+        self._cache_lock = threading.Lock()
 
     @property
     def hotkey(self) -> str:
         return self.bridge.wallet.hotkey.ss58_address if self.bridge.wallet else LOCAL_HOTKEY
 
-    def solve_synapse(self, synapse: FormalTheoremSynapse) -> FormalTheoremSynapse:
-        """Synchronous core shared by the Axon handler and the local demo."""
-        key = hashlib.sha256(f"{synapse.task_id}|{synapse.lean_statement}".encode("utf-8")).hexdigest()
-        if key not in self._cache:
-            result = self.prover.solve(synapse.lean_statement, max_compile_ms=synapse.max_compile_ms)
-            self._cache[key] = (result.proof_code, secrets.token_hex(16), result.strategy)
+    def _answer_for(self, synapse: FormalTheoremSynapse) -> typing.Tuple[str, str, str]:
+        """
+        (proof, salt, strategy) for this task. Handlers run in worker threads, so two
+        requests for the same task can overlap: the first stored answer always wins, so
+        the reveal's salt can never differ from the salt used for the commitment.
+        """
+        key = hashlib.sha256(f"{synapse.task_id}|{synapse.lean_statement}".encode("utf-8", "replace")).hexdigest()
+        with self._cache_lock:
+            entry = self._cache.get(key)
+            if entry is not None:
+                self._cache.move_to_end(key)
+                return entry
+        result = self.prover.solve(synapse.lean_statement, max_compile_ms=synapse.max_compile_ms)
+        fresh = (result.proof_code, secrets.token_hex(16), result.strategy)
+        with self._cache_lock:
+            entry = self._cache.setdefault(key, fresh)
+            self._cache.move_to_end(key)
             while len(self._cache) > self.cache_size:
                 self._cache.popitem(last=False)
-        self._cache.move_to_end(key)
-        proof_code, salt, strategy = self._cache[key]
+        return entry
+
+    def solve_synapse(self, synapse: FormalTheoremSynapse) -> FormalTheoremSynapse:
+        """Synchronous core shared by the Axon handler and the local demo."""
+        proof_code, salt, strategy = self._answer_for(synapse)
 
         synapse.miner_hotkey = self.hotkey
         synapse.search_strategy = strategy

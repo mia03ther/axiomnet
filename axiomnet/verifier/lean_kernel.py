@@ -10,7 +10,12 @@ Pipeline (each step fails closed):
    miner can never change what is being proved.
 4. ``lean --trust=0`` followed by ``#print axioms <challenge theorem>``. The audit line
    must be present (``#exit`` or silent output = reject) and may only list
-   ``propext``, ``Classical.choice`` and ``Quot.sound``.
+   ``propext``, ``Classical.choice`` and ``Quot.sound``. It is read from Lean's message
+   stream (stdout) only, and the last match wins: code that runs during elaboration can
+   write to stderr, so stderr text can never pass as the audit. Any error, ``sorry``
+   warning or runtime ``PANIC`` rejects the proof.
+5. Lean runs in its own process group with a wall-clock budget; on timeout the whole
+   process tree is killed (the elan proxy starts Lean as a child process on Windows).
 
 This follows the Lean reference manual's guidance for untrusted proofs ("Validating
 Proofs": challenge statement owned by the checker + axiom audit). The next hardening
@@ -27,6 +32,7 @@ import hashlib
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -34,20 +40,25 @@ from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from axiomnet.verifier.anti_cheat import (
+    MAX_PROOF_CHARS,
     extract_tactic_metrics,
     proof_fingerprint,
     sanitize_lean_submission,
     split_proof,
     statements_match,
+    utf8_encodable,
 )
 
 SIMULATION_NOTE = "Deterministic simulation only. The Lean 4 kernel did not check this proof."
 KERNEL_NOTE = "Checked with lean --trust=0 and a #print axioms audit."
 SANITIZER_NOTE = "Rejected by the anti-cheat sanitizer before any kernel or simulation check."
 STATEMENT_NOTE = "Rejected before compilation: the submission does not prove the validator's statement."
+INPUT_NOTE = "Rejected before parsing: the submission is too large or not valid UTF-8 text."
+
+_LEAN_ERROR_RE = re.compile(r":\d+:\d+:\s*error")
 
 STANDARD_LEAN_AXIOMS = frozenset({"propext", "Classical.choice", "Quot.sound"})
 DEFAULT_LEAN_TOOLCHAIN = "leanprover/lean4:v4.36.0"
@@ -210,6 +221,75 @@ def _parse_axiom_audit(output: str, theorem_name: str) -> Optional[List[str]]:
     return [ax.strip() for ax in raw.replace("\n", " ").split(",") if ax.strip()]
 
 
+def _kill_process_tree(proc: "subprocess.Popen[str]") -> None:
+    """Kill Lean and every process it started. Call before the leader is reaped."""
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True, timeout=15, check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)  # start_new_session=True -> pgid == pid
+        except OSError:
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
+def _drain(proc: "subprocess.Popen[str]") -> Tuple[str, str]:
+    """Collect whatever output is left after a kill, without hanging on a stray pipe holder."""
+    try:
+        out, err = proc.communicate(timeout=10)
+        return out or "", err or ""
+    except (subprocess.TimeoutExpired, ValueError, OSError):
+        for stream in (proc.stdout, proc.stderr):
+            try:
+                if stream is not None:
+                    stream.close()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        return "", ""
+
+
+def _run_lean_process(cmd: Sequence[str], cwd: str, timeout_s: float) -> Tuple[Optional[int], str, str, bool]:
+    """
+    Run Lean in its own process group / session with a wall-clock budget.
+
+    Returns ``(returncode, stdout, stderr, timed_out)``. On timeout, or if the caller is
+    interrupted, the whole process tree is killed so no Lean process outlives the check.
+    """
+    kwargs: Dict[str, object] = dict(
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace", cwd=cwd,
+    )
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        kwargs["start_new_session"] = True
+    proc = subprocess.Popen(list(cmd), **kwargs)  # type: ignore[call-overload]
+    try:
+        out, err = proc.communicate(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        _kill_process_tree(proc)
+        out, err = _drain(proc)
+        return None, out, err, True
+    except BaseException:
+        _kill_process_tree(proc)
+        _drain(proc)
+        raise
+    return proc.returncode, out or "", err or "", False
+
+
 def _run_real_lean_cli(
     lean_bin: str,
     source: str,
@@ -219,38 +299,38 @@ def _run_real_lean_cli(
     """Run ``lean --trust=0`` on ``source`` + axiom audit in an isolated temp directory."""
     audit_source = f"{source.rstrip()}\n\n#print axioms {theorem_name}\n"
     start = time.perf_counter()
-    with tempfile.TemporaryDirectory(prefix="axiomnet-") as tmp_dir:
+    with tempfile.TemporaryDirectory(prefix="axiomnet-", ignore_cleanup_errors=True) as tmp_dir:
         path = os.path.join(tmp_dir, "AxiomNetSubmission.lean")
         with open(path, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(audit_source)
         try:
-            proc = subprocess.run(
-                [lean_bin, "--trust=0", path],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=max(1.0, timeout_ms / 1000.0),
-                cwd=tmp_dir,
+            returncode, stdout, stderr, timed_out = _run_lean_process(
+                [lean_bin, "--trust=0", path], tmp_dir, max(1.0, timeout_ms / 1000.0)
             )
-        except subprocess.TimeoutExpired:
-            elapsed = (time.perf_counter() - start) * 1000.0
-            return False, elapsed, [], [f"Lean exceeded the {timeout_ms} ms compile budget"], "timeout"
         except OSError as exc:
             elapsed = (time.perf_counter() - start) * 1000.0
             return False, elapsed, [], [f"Could not start Lean: {exc}"], "audit"
         elapsed = (time.perf_counter() - start) * 1000.0
-        combined = f"{proc.stdout or ''}\n{proc.stderr or ''}".replace(path, "<submission>")
+    if timed_out:
+        return False, elapsed, [], [f"Lean exceeded the {timeout_ms} ms compile budget (process tree killed)"], "timeout"
 
-    if proc.returncode != 0 or re.search(r":\d+:\d+:\s*error", combined):
-        message = combined.strip() or f"Lean exited with code {proc.returncode}"
+    stdout = stdout.replace(path, "<submission>")
+    stderr = stderr.replace(path, "<submission>")
+    combined = f"{stdout}\n{stderr}"
+    if returncode != 0 or _LEAN_ERROR_RE.search(combined):
+        message = combined.strip() or f"Lean exited with code {returncode}"
         return False, elapsed, [], [message[:1500]], "compile"
+    if "PANIC" in combined:
+        return False, elapsed, [], ["Lean reported a runtime PANIC while checking the proof"], "compile"
     if "declaration uses 'sorry'" in combined:
         return False, elapsed, ["sorryAx"], ["Kernel reported `declaration uses 'sorry'`"], "axiom"
 
-    axioms = _parse_axiom_audit(combined, theorem_name)
+    # Lean prints its messages (including the #print axioms audit) on stdout. Code that
+    # runs during elaboration can only reach stderr, so stderr is never parsed as the audit.
+    axioms = _parse_axiom_audit(stdout, theorem_name)
     if axioms is None:
-        return False, elapsed, [], ["Axiom audit output missing (proof skipped `#print axioms`)"], "audit"
+        spoof = " (an audit-like line appeared only on stderr)" if _parse_axiom_audit(stderr, theorem_name) is not None else ""
+        return False, elapsed, [], [f"Axiom audit missing from Lean's output{spoof}"], "audit"
     if "sorryAx" in axioms:
         return False, elapsed, axioms, ["Kernel axiom audit detected `sorryAx`"], "axiom"
     disallowed = [ax for ax in axioms if ax not in STANDARD_LEAN_AXIOMS]
@@ -317,6 +397,17 @@ def verify_lean_submission(
     re-attached to that statement before compiling, so statement substitution fails.
     """
     max_compile_ms = int(min(60000, max(500, max_compile_ms)))
+    if not utf8_encodable(proof_code) or len(proof_code) > MAX_PROOF_CHARS:
+        too_long = isinstance(proof_code, str) and len(proof_code) > MAX_PROOF_CHARS
+        return VerificationResult(
+            valid=False, backend="input_check", compile_ms=0.0,
+            theorem_name=split_proof(expected_statement).theorem_name if expected_statement else "unknown_theorem",
+            ast_hash="", token_length=0, tactic_steps=0,
+            errors=[f"Submission is longer than {MAX_PROOF_CHARS} characters" if too_long
+                    else "Submission is not valid UTF-8 text"],
+            failure_kind="size" if too_long else "encoding",
+            assurance="rejected_before_kernel", note=INPUT_NOTE,
+        )
     metrics = extract_tactic_metrics(proof_code)
     fingerprint = proof_fingerprint(proof_code)
     base = dict(

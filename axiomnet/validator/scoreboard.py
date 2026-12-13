@@ -9,19 +9,43 @@ For every queried UID after each task:
 ``subtensor.set_weights`` (the chain applies drand commit-reveal when the subnet has
 ``commit_reveal_weights_enabled``). Queried UIDs that fail or don't answer decay toward 0.
 A UID whose hotkey changes (deregistered and re-registered) starts again from 0.
+
+The board never holds a NaN, an infinity or a negative score: payouts are clamped to
+[0, 1] before they are folded in, and a state file with bad values is repaired on load
+(a file that can't be parsed is moved aside and the validator starts from zero).
 """
 
 from __future__ import annotations
 
 import json
+import logging
+import math
 import os
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence
 
 DIFFICULTY_MULTIPLIER: Dict[str, float] = {"easy": 1.0, "medium": 1.5, "hard": 2.0}
 DEFAULT_EMA_ALPHA = 0.1
+
+logger = logging.getLogger("axiomnet.scoreboard")
+
+
+def _finite_non_negative(value: object) -> float:
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 0.0
+    return number if math.isfinite(number) and number > 0 else 0.0
+
+
+def _check_alpha(alpha: float) -> float:
+    value = float(alpha)
+    if not (math.isfinite(value) and 0.0 < value <= 1.0):
+        raise ValueError(f"EMA alpha must be in (0, 1], got {alpha!r}")
+    return value
 
 
 @dataclass
@@ -33,6 +57,9 @@ class ScoreBoard:
     hotkeys: Dict[int, str] = field(default_factory=dict)
     names: Dict[int, str] = field(default_factory=dict)
     tasks_seen: int = 0
+
+    def __post_init__(self) -> None:
+        self.alpha = _check_alpha(self.alpha)
 
     def update(
         self,
@@ -54,7 +81,7 @@ class ScoreBoard:
             if names and uid in names:
                 self.names[uid] = names[uid]
             previous = self.scores.get(uid, 0.0)
-            target = multiplier * float(task_payouts.get(uid, 0.0))
+            target = multiplier * min(1.0, _finite_non_negative(task_payouts.get(uid, 0.0)))
             self.scores[uid] = (1.0 - self.alpha) * previous + self.alpha * target
         self.tasks_seen += 1
 
@@ -105,31 +132,53 @@ class ScoreBoard:
         }
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, object]) -> "ScoreBoard":
-        board = cls(alpha=float(data.get("alpha", DEFAULT_EMA_ALPHA)))  # type: ignore[arg-type]
-        board.tasks_seen = int(data.get("tasks_seen", 0))  # type: ignore[arg-type]
-        board.scores = {int(k): float(v) for k, v in dict(data.get("scores", {})).items()}  # type: ignore[arg-type]
+    def from_dict(cls, data: Mapping[str, object], alpha: Optional[float] = None) -> "ScoreBoard":
+        board = cls(alpha=_check_alpha(alpha if alpha is not None else data.get("alpha", DEFAULT_EMA_ALPHA)))  # type: ignore[arg-type]
+        board.tasks_seen = max(0, int(data.get("tasks_seen", 0)))  # type: ignore[arg-type]
+        raw_scores = dict(data.get("scores", {}))  # type: ignore[arg-type]
+        board.scores = {int(k): _finite_non_negative(v) for k, v in raw_scores.items() if int(k) >= 0}
         board.hotkeys = {int(k): str(v) for k, v in dict(data.get("hotkeys", {})).items()}  # type: ignore[arg-type]
         board.names = {int(k): str(v) for k, v in dict(data.get("names", {})).items()}  # type: ignore[arg-type]
         return board
 
     def save(self, path: os.PathLike | str) -> None:
-        """Atomically persist the scoreboard (survives validator restarts)."""
+        """Atomically persist the scoreboard (survives validator restarts and crashes)."""
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix=".scoreboard-", dir=str(target.parent))
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(self.to_dict(), handle, indent=2)
-        os.replace(tmp, target)
+        fd, tmp = tempfile.mkstemp(prefix=".scoreboard-", suffix=".tmp", dir=str(target.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(self.to_dict(), handle, indent=2, allow_nan=False)
+                handle.flush()
+                os.fsync(handle.fileno())
+            for attempt in range(3):  # Windows: the target can be briefly locked (AV scanners)
+                try:
+                    os.replace(tmp, target)
+                    break
+                except PermissionError:
+                    if attempt == 2:
+                        raise
+                    time.sleep(0.2)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
 
     @classmethod
     def load(cls, path: os.PathLike | str, alpha: float = DEFAULT_EMA_ALPHA) -> "ScoreBoard":
+        alpha = _check_alpha(alpha)  # a bad --neuron.ema_alpha must fail loudly, not look like a corrupt file
         target = Path(path)
         if not target.exists():
             return cls(alpha=alpha)
         try:
-            board = cls.from_dict(json.loads(target.read_text(encoding="utf-8")))
-        except (OSError, ValueError, TypeError):
+            return cls.from_dict(json.loads(target.read_text(encoding="utf-8")), alpha=alpha)
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            backup = target.with_name(f"{target.name}.corrupt-{int(time.time())}")
+            try:
+                os.replace(target, backup)
+                logger.warning("scoreboard %s is unreadable (%s); moved to %s and starting from zero", target, exc, backup)
+            except OSError:
+                logger.warning("scoreboard %s is unreadable (%s); starting from zero", target, exc)
             return cls(alpha=alpha)
-        board.alpha = alpha
-        return board

@@ -121,23 +121,36 @@ class _FakeBridge:
         pass
 
 
+def _miner_with_hotkey(hotkey: str):
+    miner = _local_miner()
+    miner.bridge.wallet = SimpleNamespace(hotkey=SimpleNamespace(ss58_address=hotkey))
+    return miner
+
+
+def _validator(tmp_path: Path, handlers, hotkeys, dendrite_cls=_FakeDendrite):
+    validator = validator_mod.AxiomNetValidator.__new__(validator_mod.AxiomNetValidator)
+    validator.config = NeuronConfig(netuid=1, sample_size=8, state_dir=str(tmp_path))
+    validator.bridge = _FakeBridge(hotkeys)
+    validator.dendrite = dendrite_cls(handlers)
+    validator.catalog = load_benchmarks()[:1]
+    validator.state_path = tmp_path / "scoreboard.json"
+    validator.scoreboard = ScoreBoard(alpha=0.5)
+    return validator
+
+
 def test_live_validator_step_with_fake_chain(tmp_path: Path) -> None:
-    honest = _local_miner()
-    honest.bridge.wallet = SimpleNamespace(hotkey=SimpleNamespace(ss58_address="5Honest"))
-    cheater = _local_miner()
+    honest = _miner_with_hotkey("5Honest")
+    cheater = _miner_with_hotkey("5Cheater")
     cheater.prover.solve = lambda stmt, **kw: SimpleNamespace(proof_code=stmt, strategy="sorry")  # submits `sorry`
-    cheater.bridge.wallet = SimpleNamespace(hotkey=SimpleNamespace(ss58_address="5Cheater"))
 
     def silent(syn):
         return syn  # never commits
 
-    validator = validator_mod.AxiomNetValidator.__new__(validator_mod.AxiomNetValidator)
-    validator.config = NeuronConfig(netuid=1, sample_size=8, state_dir=str(tmp_path))
-    validator.bridge = _FakeBridge(["5Validator", "5Honest", "5Cheater", "5Silent"])
-    validator.dendrite = _FakeDendrite({1: honest.solve_synapse, 2: cheater.solve_synapse, 3: silent})
-    validator.catalog = load_benchmarks()[:1]
-    validator.state_path = tmp_path / "scoreboard.json"
-    validator.scoreboard = ScoreBoard(alpha=0.5)
+    validator = _validator(
+        tmp_path,
+        {1: honest.solve_synapse, 2: cheater.solve_synapse, 3: silent},
+        ["5Validator", "5Honest", "5Cheater", "5Silent"],
+    )
 
     validator.step_testnet(1)
 
@@ -146,6 +159,100 @@ def test_live_validator_step_with_fake_chain(tmp_path: Path) -> None:
     assert phases[1] == ("reveal", [1, 2], False)  # only miners that committed get the reveal
     assert validator.bridge.weights == {1: 1.0}
     assert validator.state_path.exists()
+
+
+def test_hostile_miner_cannot_break_the_task_for_others(tmp_path: Path) -> None:
+    honest = _miner_with_hotkey("5Honest")
+
+    def hostile(syn):
+        syn.proof_commitment = "é" * 64  # used to crash hmac.compare_digest -> whole step lost
+        if syn.phase == "reveal":
+            syn.proof_code = "theorem x : True := by\n  trivial" + "\n  skip" * 5000
+            syn.salt = "\ud800"
+        return syn
+
+    validator = _validator(tmp_path, {1: honest.solve_synapse, 2: hostile}, ["5Validator", "5Honest", "5Hostile"])
+    validator.step_testnet(1)
+    assert validator.bridge.weights == {1: 1.0}
+    assert validator.scoreboard.scores[2] == 0.0
+
+
+class _RevealOutageDendrite(_FakeDendrite):
+    def query(self, axons, synapse, timeout, deserialize=True):
+        if synapse.phase == "reveal":
+            raise ConnectionError("validator lost its network")
+        return super().query(axons, synapse, timeout, deserialize)
+
+
+def test_validator_outage_during_reveal_does_not_punish_miners(tmp_path: Path) -> None:
+    honest = _miner_with_hotkey("5Honest")
+    validator = _validator(tmp_path, {1: honest.solve_synapse}, ["5Validator", "5Honest"], _RevealOutageDendrite)
+    validator.scoreboard.update({1: 1.0}, queried_uids=[1], hotkeys={1: "5Honest"})
+    before = dict(validator.scoreboard.scores)
+    validator.step_testnet(2)  # must not raise
+    assert validator.scoreboard.scores == before  # the task is skipped, not scored 0 for everyone
+    assert validator.scoreboard.tasks_seen == 1
+
+
+def test_scoreboard_write_failure_does_not_block_weights(tmp_path: Path) -> None:
+    honest = _miner_with_hotkey("5Honest")
+    validator = _validator(tmp_path, {1: honest.solve_synapse}, ["5Validator", "5Honest"])
+    blocker = tmp_path / "blocked"
+    blocker.mkdir()
+    validator.state_path = blocker  # replacing a directory with a file fails like a full/locked disk
+    validator.step_testnet(1)
+    assert validator.bridge.weights == {1: 1.0}
+
+
+def test_latency_used_for_ordering_is_never_nan_or_negative() -> None:
+    resp = SimpleNamespace(dendrite=SimpleNamespace(process_time=float("nan")))
+    assert validator_mod._latency(resp, 20.0) == 20.0
+    resp.dendrite.process_time = -1.0
+    assert validator_mod._latency(resp, 20.0) == 20.0
+    resp.dendrite.process_time = "0.7"
+    assert validator_mod._latency(resp, 20.0) == 0.7
+
+
+def test_concurrent_requests_for_one_task_share_one_salt() -> None:
+    import threading
+    import time
+
+    miner = _local_miner()
+
+    def slow_solve(statement, **kwargs):
+        time.sleep(0.2)  # both handler threads are inside the prover at the same time
+        return SimpleNamespace(proof_code="theorem t : True := by\n  trivial", strategy="stub")
+
+    miner.prover.solve = slow_solve
+    args = dict(task_id="t-race", theorem_name="t", lean_statement="theorem t : True := by\n  sorry")
+    results = {}
+
+    def handle(phase):
+        results[phase] = miner.solve_synapse(FormalTheoremSynapse(phase=phase, **args))
+
+    threads = [threading.Thread(target=handle, args=(phase,)) for phase in ("commit", "reveal")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    commit, reveal = results["commit"], results["reveal"]
+    assert verify_commitment(commit.proof_commitment, reveal.proof_code, miner.hotkey, reveal.salt, "t-race")
+
+
+def test_bridge_reports_set_weights_rpc_errors_instead_of_raising() -> None:
+    from axiomnet.base.neuron import BittensorBridge
+
+    class _BrokenSubtensor:
+        def set_weights(self, **kwargs):
+            raise ConnectionError("rpc endpoint down")
+
+    bridge = BittensorBridge.__new__(BittensorBridge)
+    bridge.config = NeuronConfig(netuid=1)
+    bridge.wallet, bridge.metagraph, bridge.uid, bridge._last_weights_ts = object(), None, 0, 0.0
+    bridge.subtensor = _BrokenSubtensor()
+    ok, message = bridge.set_weights([1], [1.0])
+    assert ok is False and "rpc endpoint down" in message
+    assert bridge._last_weights_ts == 0.0  # retried on the next step
 
 
 def test_protocol_import_survives_sdk_without_synapse(tmp_path: Path) -> None:

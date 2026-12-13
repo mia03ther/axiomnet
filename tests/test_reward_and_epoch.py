@@ -1,5 +1,6 @@
 """Per-task scoring (gates, duplicates, 80/20 payout), EMA scoreboard and epoch simulation."""
 
+import json
 from pathlib import Path
 from typing import List
 
@@ -139,3 +140,62 @@ def test_offline_miner_decays_and_runner_up_takes_over() -> None:
     assert statuses[0] == "NO_RESPONSE" and statuses[2] == "NO_RESPONSE"  # nothing to copy
     assert statuses[3] == "WINNER"
     assert board.weights()[3] > board.weights()[0]
+
+
+def test_scoring_requires_the_validators_statement() -> None:
+    # Without a challenge statement a miner could prove a theorem of its own choosing.
+    for missing in (None, "", "   "):
+        with pytest.raises(ValueError):
+            score_epoch_submissions([], expected_statement=missing)
+
+
+def test_hostile_reveals_are_rejected_one_by_one() -> None:
+    stmt, honest = _challenge()
+    huge = _sub(1, honest + "\n  skip" * 5000, 0.5)  # correctly committed, but far too large
+    bad_commitment = _sub(2, honest, 0.6)
+    bad_commitment.commitment = "é" * 64  # made hmac.compare_digest raise TypeError
+    surrogate = _sub(3, honest, 0.7)
+    surrogate.proof_code = honest + "\n  -- \ud800"  # not encodable as UTF-8
+    bad_salt = _sub(4, honest, 0.8)
+    bad_salt.salt = "\ud800"
+    subs = [_sub(0, honest, 1.0), huge, bad_commitment, surrogate, bad_salt]
+
+    res = {m.uid: m for m in score_epoch_submissions(subs, stmt, task_id=TASK)}
+    assert res[0].status == "WINNER" and res[0].normalized_weight == 1.0
+    assert res[1].status == "REJECTED_COMPILE" and res[1].verification.failure_kind == "size"
+    assert len(res[1].proof_code) < 2500  # the audit trail keeps a bounded copy only
+    assert res[2].status == "REJECTED_COMMIT"
+    assert res[3].status == "REJECTED_COMPILE" and res[3].verification.failure_kind == "encoding"
+    assert res[4].status == "REJECTED_COMMIT"
+    assert sum(m.normalized_weight for m in res.values()) == pytest.approx(1.0)
+
+
+def test_scoreboard_rejects_bad_alpha_and_non_finite_payouts() -> None:
+    for alpha in (0, -0.1, 1.5, float("nan")):
+        with pytest.raises(ValueError):
+            ScoreBoard(alpha=alpha)
+    board = ScoreBoard(alpha=0.5)
+    board.update({0: float("nan"), 1: float("inf"), 2: -3.0, 3: 0.8, 4: 7.0}, queried_uids=range(5), difficulty="easy")
+    assert board.scores[0] == board.scores[1] == board.scores[2] == 0.0
+    assert board.scores[3] == pytest.approx(0.4)
+    assert board.scores[4] == pytest.approx(0.5)  # a task payout is capped at 100 %
+    weights = board.weights()
+    assert set(weights) == {3, 4} and sum(weights.values()) == pytest.approx(1.0)
+
+
+def test_scoreboard_state_file_is_repaired_or_moved_aside(tmp_path: Path) -> None:
+    path = tmp_path / "scoreboard.json"
+    path.write_text("{not json", encoding="utf-8")
+    board = ScoreBoard.load(path, alpha=0.1)
+    assert board.scores == {} and not path.exists()
+    assert list(tmp_path.glob("scoreboard.json.corrupt-*")), "the unreadable file is kept for inspection"
+
+    path.write_text(json.dumps({"scores": {"0": "NaN", "1": 0.5, "2": -1}, "hotkeys": {"1": "hk"}}), encoding="utf-8")
+    repaired = ScoreBoard.load(path, alpha=0.1)
+    assert repaired.scores == {0: 0.0, 1: 0.5, 2: 0.0} and repaired.hotkeys == {1: "hk"}
+
+    repaired.save(path)
+    assert not list(tmp_path.glob(".scoreboard-*")), "no temp files left behind"
+    with pytest.raises(ValueError):
+        ScoreBoard.load(path, alpha=0)  # a bad --neuron.ema_alpha fails loudly ...
+    assert path.exists()  # ... and never touches the state file

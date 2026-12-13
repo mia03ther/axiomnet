@@ -4,11 +4,15 @@ Everything in this module is pure Python (no Lean needed), so every validator ru
 *before* the more expensive Lean kernel check:
 
 * ``sanitize_lean_submission`` rejects escape hatches (``sorry``, custom axioms,
-  ``#exit``, ``set_option``, macros/notation/instances, native evaluation, ...).
+  ``#exit``, ``set_option``, macros/notation/instances, native evaluation, extra
+  declarations hidden in the proof body, unterminated comments, ...).
 * ``split_proof`` / ``canonical_proof_body`` define exactly which text is committed to
   and later compiled ("what you commit is what we compile").
 * ``proof_fingerprint`` / ``structural_similarity`` detect duplicates that differ only by
   comments, whitespace, local variable names or no-op tactics such as ``skip``.
+
+Everything here runs on miner-controlled input before any kernel check, so it is linear
+time and never raises on hostile text (oversized, non-ASCII or unencodable strings).
 """
 
 from __future__ import annotations
@@ -17,7 +21,12 @@ import hashlib
 import hmac
 import re
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, FrozenSet, List, Optional, Set, Tuple
+
+# Hard caps on miner-controlled fields. Longer reveals are rejected before they are parsed.
+MAX_PROOF_CHARS = 20_000
+MAX_SALT_CHARS = 256
+_COMMITMENT_RE = re.compile(r"[0-9a-fA-F]{64}")
 
 # Keywords, tactics and global names that are kept verbatim during alpha-normalisation.
 # Everything else that looks like a local name (binders, hypotheses, `intro h`, `have h0`)
@@ -56,9 +65,16 @@ FORBIDDEN_PATTERNS: Tuple[Tuple[str, str, str], ...] = (
     (r"\bpartial\b", "unsafe", "Partial definitions are forbidden"),
     (r"\bimplemented_by\b|\bextern\b|@\[\s*csimp", "unsafe", "Unsafe FFI/compiler attributes are forbidden"),
     (
-        r"\bnative_decide\b|\bofReduceBool\b|\bofReduceNat\b|\btrustCompiler\b|\breduceBool\b",
+        # `native` alone covers `decide +native` and `decide (config := { native := true })`.
+        r"\bnative_decide\b|\bnative\b|\bofReduceBool\b|\bofReduceNat\b|\btrustCompiler\b|\breduceBool\b",
         "native",
         "Native evaluation trusts the compiler instead of the kernel and is forbidden",
+    ),
+    (
+        # Runtime side effects could print text that imitates the axiom audit.
+        r"\bdbg(?:Trace\w*|Sleep|StackTrace)\b|\bpanic!|\bunsafe\w+",
+        "unsafe",
+        "Runtime side effects (`dbgTrace`, `panic!`, `unsafe*` functions) are forbidden",
     ),
     (r"#[A-Za-z_]", "command", "Commands such as `#exit`, `#print` or `#eval` are forbidden in submissions"),
     (r"\bset_option\b", "command", "`set_option` is forbidden (e.g. `debug.skipKernelTC`)"),
@@ -79,6 +95,18 @@ FORBIDDEN_PATTERNS: Tuple[Tuple[str, str, str], ...] = (
     ),
     (r"\bimport\b", "command", "Imports are fixed by the validator"),
 )
+
+# Keywords that start a new declaration or command. None of them can appear in a tactic
+# proof, but Lean commands do not have to start in column 0: an indented
+# `namespace X` / `theorem t ...` after the proof would otherwise become a second command
+# (for example to make the appended `#print axioms` resolve to a different constant).
+# Matched as whole tokens, so dotted names such as `Foo.def` are not affected.
+COMMAND_TOKENS: FrozenSet[str] = frozenset({
+    "lemma", "def", "abbrev", "example", "structure", "class", "inductive", "coinductive",
+    "namespace", "section", "variable", "universe", "noncomputable", "private", "protected",
+    "mutual", "export", "deriving", "alias", "omit", "include", "seal", "unseal",
+    "binder_predicate",
+})
 
 _NUMBER = r"\d+(?:\.\d+)?"
 _IDENT = r"[^\W\d][\w'!?₀-₉]*(?:\.[^\W\d][\w'!?₀-₉]*)*"
@@ -113,52 +141,99 @@ class ProofParts:
     problems: List[str] = field(default_factory=list)
 
 
-def strip_lean_comments(code: str) -> str:
+_COMMENT_START_RE = re.compile(r"--|/-")
+_BLOCK_DELIM_RE = re.compile(r"/-|-/")
+
+
+def _strip_comments(code: str) -> Tuple[str, bool]:
     """
     Remove Lean 4 line (``--``) and nested block / doc (``/- ... -/``) comments.
 
-    Block comments nest in Lean, so they are matched by depth. An unclosed block
-    comment is left in place: swallowing the rest of the file would hide a trailing
-    ``sorry`` from the sanitizer, while Lean itself rejects the file.
+    Returns ``(text, unterminated)``. Block comments nest in Lean, so they are matched by
+    depth, scanning delimiters the way Lean's lexer does. An unterminated block comment
+    is a file Lean rejects; the rest of the text is kept verbatim (so nothing is hidden
+    from the sanitizer) and scanning stops there, which keeps this linear in the input
+    size even for thousands of unclosed ``/-``.
     """
     out: List[str] = []
     i, n = 0, len(code)
     while i < n:
-        if code.startswith("--", i):
-            while i < n and code[i] != "\n":
-                i += 1
+        start = _COMMENT_START_RE.search(code, i)
+        if start is None:
+            out.append(code[i:])
+            break
+        out.append(code[i:start.start()])
+        if start.group() == "--":
+            newline = code.find("\n", start.end())
             out.append(" ")
+            i = n if newline < 0 else newline
             continue
-        if code.startswith("/-", i):
-            depth, j = 1, i + 2
-            while j < n and depth:
-                if code.startswith("/-", j):
-                    depth, j = depth + 1, j + 2
-                elif code.startswith("-/", j):
-                    depth, j = depth - 1, j + 2
-                else:
-                    j += 1
+        depth, end = 1, -1
+        for delim in _BLOCK_DELIM_RE.finditer(code, start.end()):
+            depth += 1 if delim.group() == "/-" else -1
             if depth == 0:
-                out.append(" ")
-                i = j
-                continue
-        out.append(code[i])
-        i += 1
-    return "".join(out)
+                end = delim.end()
+                break
+        if end < 0:
+            out.append(code[start.start():])
+            return "".join(out), True
+        out.append(" ")
+        i = end
+    return "".join(out), False
+
+
+def strip_lean_comments(code: str) -> str:
+    """Comment-free text of ``code`` (see ``_strip_comments``)."""
+    return _strip_comments(code)[0]
+
+
+def has_unterminated_comment(code: str) -> bool:
+    return _strip_comments(code)[1]
+
+
+def utf8_encodable(text: object) -> bool:
+    """True for a ``str`` that can be written as UTF-8 (no lone surrogates)."""
+    if not isinstance(text, str):
+        return False
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def sanitize_lean_submission(code: str) -> SanitizationResult:
     """Reject ``sorry``, custom axioms, unsafe code, commands and syntax/instance hacks."""
-    cleaned = strip_lean_comments(code)
+    if not utf8_encodable(code):
+        return SanitizationResult(False, ["Submission is not valid UTF-8 text"], ["encoding"])
+    if len(code) > MAX_PROOF_CHARS:
+        return SanitizationResult(False, [f"Submission is longer than {MAX_PROOF_CHARS} characters"], ["size"])
+    cleaned, unterminated = _strip_comments(code)
     if not cleaned.strip():
         return SanitizationResult(False, ["Submission is empty after stripping comments"], ["empty"])
 
     violations: List[str] = []
     kinds: List[str] = []
+    if unterminated:
+        violations.append("Unterminated block comment `/-` (Lean rejects the file; it could swallow the audit)")
+        kinds.append("comment")
     for pattern, kind, reason in FORBIDDEN_PATTERNS:
         if re.search(pattern, cleaned):
             violations.append(reason)
             kinds.append(kind)
+
+    tokens = _TOKEN_RE.findall(cleaned)
+    theorems = sum(1 for tok in tokens if tok == "theorem")
+    if theorems > 1:
+        violations.append(f"Exactly one `theorem` per submission (found {theorems})")
+        kinds.append("command")
+    injected = sorted({tok for tok in tokens if tok in COMMAND_TOKENS})
+    if injected:
+        violations.append(
+            "Declarations/commands are not allowed in a submission: "
+            + ", ".join(f"`{tok}`" for tok in injected)
+        )
+        kinds.append("command")
     return SanitizationResult(passed=not violations, violations=violations, kinds=kinds)
 
 
@@ -283,6 +358,35 @@ def statements_match(submission: str, challenge: str) -> bool:
     return normalized_statement(submission) == normalized_statement(challenge)
 
 
+@dataclass(frozen=True)
+class ProofShape:
+    """Alpha-normalised tokens, fingerprint and n-grams of one proof (computed once)."""
+
+    tokens: Tuple[str, ...]
+    fingerprint: str
+    ngrams: FrozenSet[Tuple[str, ...]]
+    ngram_size: int = 3
+
+
+def proof_shape(code: str, ngram_size: int = 3) -> ProofShape:
+    tokens, digest = alpha_normalize_lean(code)
+    grams = frozenset(tuple(tokens[i : i + ngram_size]) for i in range(len(tokens) - ngram_size + 1))
+    return ProofShape(tuple(tokens), digest, grams, ngram_size)
+
+
+def shape_similarity(a: ProofShape, b: ProofShape) -> float:
+    """Similarity of two precomputed shapes (same definition as ``structural_similarity``)."""
+    if not a.tokens or not b.tokens:
+        return 0.0
+    if a.fingerprint == b.fingerprint:
+        return 1.0
+    n = a.ngram_size
+    if len(a.tokens) < n or len(b.tokens) < n:
+        set_a, set_b = set(a.tokens), set(b.tokens)
+        return len(set_a & set_b) / max(1, len(set_a | set_b))
+    return len(a.ngrams & b.ngrams) / max(1, len(a.ngrams | b.ngrams))
+
+
 def structural_similarity(code_a: str, code_b: str, ngram_size: int = 3) -> float:
     """
     Structural similarity in [0, 1] of two proofs using alpha-normalised token n-grams.
@@ -290,18 +394,7 @@ def structural_similarity(code_a: str, code_b: str, ngram_size: int = 3) -> floa
     Returns 1.0 when the fingerprints are identical (renamed variables, comments,
     whitespace or no-op padding only).
     """
-    toks_a, hash_a = alpha_normalize_lean(code_a)
-    toks_b, hash_b = alpha_normalize_lean(code_b)
-    if not toks_a or not toks_b:
-        return 0.0
-    if hash_a == hash_b:
-        return 1.0
-    if len(toks_a) < ngram_size or len(toks_b) < ngram_size:
-        set_a, set_b = set(toks_a), set(toks_b)
-        return len(set_a & set_b) / max(1, len(set_a | set_b))
-    grams_a = {tuple(toks_a[i : i + ngram_size]) for i in range(len(toks_a) - ngram_size + 1)}
-    grams_b = {tuple(toks_b[i : i + ngram_size]) for i in range(len(toks_b) - ngram_size + 1)}
-    return len(grams_a & grams_b) / max(1, len(grams_a | grams_b))
+    return shape_similarity(proof_shape(code_a, ngram_size), proof_shape(code_b, ngram_size))
 
 
 def extract_tactic_metrics(code: str) -> Dict[str, int]:
@@ -337,8 +430,18 @@ def compute_commitment(proof_code: str, miner_hotkey: str, salt: str, task_id: s
 def verify_commitment(
     commitment: Optional[str], proof_code: str, miner_hotkey: str, salt: str, task_id: str = ""
 ) -> bool:
-    """Verify that the Phase-2 reveal matches the Phase-1 commitment."""
-    if not commitment or not salt:
+    """
+    Verify that the Phase-2 reveal matches the Phase-1 commitment.
+
+    Every field except the hotkey and task id comes from the miner, so malformed values
+    (non-hex or non-ASCII commitments, huge or unencodable salts/proofs) return False
+    instead of raising: one hostile miner must not break scoring for the whole task.
+    """
+    if not isinstance(commitment, str) or not _COMMITMENT_RE.fullmatch(commitment):
+        return False
+    if not isinstance(salt, str) or not salt or len(salt) > MAX_SALT_CHARS or not utf8_encodable(salt):
+        return False
+    if not isinstance(proof_code, str) or len(proof_code) > MAX_PROOF_CHARS or not utf8_encodable(proof_code):
         return False
     expected = compute_commitment(proof_code, miner_hotkey, salt, task_id)
-    return len(commitment) == len(expected) and hmac.compare_digest(expected, commitment)
+    return hmac.compare_digest(expected.encode("ascii"), commitment.lower().encode("ascii"))

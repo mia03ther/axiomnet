@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 import random
 import secrets
 import sys
@@ -44,11 +45,13 @@ logger = logging.getLogger("axiomnet.validator")
 
 
 def _latency(resp: object, default: float) -> float:
+    """Commit latency measured by the validator's dendrite (never NaN/negative: it orders payouts)."""
     try:
         value = getattr(getattr(resp, "dendrite", None), "process_time", None)
-        return float(value) if value is not None else default
+        latency = float(value) if value is not None else default
     except (TypeError, ValueError):
         return default
+    return latency if math.isfinite(latency) and latency >= 0 else default
 
 
 def _ok(resp: object) -> bool:
@@ -132,7 +135,8 @@ class AxiomNetValidator(BaseValidatorNeuron):
         for uid, resp in zip(uids, commit_responses):
             commitment = getattr(resp, "proof_commitment", None)
             if commitment and _ok(resp):
-                commits[uid] = (str(commitment), _latency(resp, self.config.query_timeout_sec))
+                # A real commitment is 64 hex chars; keep a bounded copy of whatever was sent.
+                commits[uid] = (str(commitment)[:128], _latency(resp, self.config.query_timeout_sec))
 
         # Phase 2: reveal, only for miners that committed before the window closed.
         submissions: List[MinerSubmission] = []
@@ -146,8 +150,10 @@ class AxiomNetValidator(BaseValidatorNeuron):
                     deserialize=False,
                 ) or [])
             except Exception as exc:
-                logger.warning("[step %d] reveal query failed: %s", step, exc)
-                reveal_responses = []
+                # The validator's own network failed: skip the task instead of scoring every
+                # committed miner 0 (which would decay honest miners' EMA for our outage).
+                logger.warning("[step %d] reveal query failed, task skipped: %s", step, exc)
+                return
             for uid, resp in zip(reveal_uids, reveal_responses):
                 proof_code = getattr(resp, "proof_code", None) or ""
                 if not proof_code or not _ok(resp):
@@ -185,7 +191,10 @@ class AxiomNetValidator(BaseValidatorNeuron):
             hotkeys={u: metagraph.hotkeys[u] for u in uids},
             difficulty=bench.difficulty,
         )
-        self.scoreboard.save(self.state_path)
+        try:
+            self.scoreboard.save(self.state_path)
+        except OSError as exc:  # a full disk must not stop scoring or weight setting
+            logger.warning("[step %d] could not persist scoreboard to %s: %s", step, self.state_path, exc)
 
         logger.info(
             "[step %d] %s (%s) queried=%d committed=%d revealed=%d",
