@@ -1,4 +1,4 @@
-"""Regression tests for simulation honesty, offline UI, NetUID, and Windows-safe output."""
+"""Regression tests for simulation honesty, offline UI, NetUID handling and Windows-safe output."""
 
 from __future__ import annotations
 
@@ -8,9 +8,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from fastapi.testclient import TestClient
+import pytest
 
-from axiomnet.api.server import app
+from axiomnet.api import service
 from axiomnet.base.neuron import NeuronConfig, require_explicit_netuid
 from axiomnet.benchmarks import get_benchmark, load_benchmarks
 from axiomnet.console import encode_for_stdio
@@ -22,7 +22,6 @@ from axiomnet.verifier.mutator import mutate_theorem
 from axiomnet.verifier.solidity_extractor import extract_and_certify_solidity
 
 ROOT = Path(__file__).resolve().parent.parent
-client = TestClient(app)
 
 
 def _miner_cls():
@@ -114,8 +113,8 @@ def test_every_benchmark_mutation_keeps_balanced_epoch_guard() -> None:
 
 
 def test_health_and_control_room_are_honest_and_offline() -> None:
-    health = client.get("/api/health").json()
-    assert health["testnet_netuid"] is None
+    health = service.health()
+    assert health["testnet_netuid"] is None or os.getenv("AXIOMNET_NETUID")
     if health["verification_backend"] == "deterministic_sim":
         assert health["kernel_checked"] is False
         assert "not a Lean kernel check" in health["verification_note"]
@@ -123,20 +122,36 @@ def test_health_and_control_room_are_honest_and_offline() -> None:
         assert health["kernel_checked"] is True
         assert health["verification_backend"] == "lean4_cli"
 
-    html = client.get("/").text
+    html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     assert "cdn.tailwindcss.com" not in html
-    assert "/assets/arena.css" in html
-    css = client.get("/assets/arena.css")
-    assert css.status_code == 200
-    assert ".hidden" in css.text
+    assert "<style>" in html and ".hidden" in html  # styles ship inside the page: works offline
+
+
+def test_fastapi_serves_the_offline_page() -> None:
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
+    from fastapi.testclient import TestClient
+
+    from axiomnet.api.server import app
+
+    client = TestClient(app)
+    page = client.get("/")
+    assert page.status_code == 200
+    assert page.headers.get("cache-control") == "no-store"
+    assert "cdn.tailwindcss.com" not in page.text
+    health = client.get("/api/health").json()
+    assert health["testnet_netuid"] is None or os.getenv("AXIOMNET_NETUID")
+    assert client.post("/api/verify", json={"proof_code": ""}).status_code == 422  # bounded inputs
 
 
 def test_blank_solidity_is_not_certified() -> None:
     blank = extract_and_certify_solidity("   ")
-    assert blank["verdict"] == "VERIFICATION_FAILED"
+    assert blank["verdict"] == "UNSUPPORTED_PATTERN"
+    assert blank["certificate_id"] is None
     assert blank["verification"]["kernel_checked"] is False
     fragment = extract_and_certify_solidity("uint256 x = 1;")
-    assert fragment["verdict"] == "VERIFICATION_FAILED"
+    assert fragment["verdict"] == "UNSUPPORTED_PATTERN"
+    assert fragment["contract_name"] == ""
 
 
 def test_live_mode_refuses_missing_netuid() -> None:
@@ -204,6 +219,7 @@ def test_deploy_script_dry_run_never_invents_netuid() -> None:
 
 def test_miner_reveal_keeps_strategy_and_separates_statements() -> None:
     miner = _miner_cls()(NeuronConfig(local_demo=True, netuid=None))
+    forward = miner.solve_synapse  # synchronous core of the async Axon handler
     bench = get_benchmark("erc20_supply_conservation")
     commit = FormalTheoremSynapse(
         task_id="task-shared",
@@ -212,12 +228,12 @@ def test_miner_reveal_keeps_strategy_and_separates_statements() -> None:
         phase="commit",
         max_compile_ms=10000,
     )
-    committed = miner.forward(commit)
+    committed = forward(commit)
     assert committed.proof_code is None
     assert committed.proof_commitment
     assert committed.search_strategy
 
-    revealed = miner.forward(
+    revealed = forward(
         FormalTheoremSynapse(
             task_id="task-shared",
             theorem_name=bench.id,
@@ -233,9 +249,10 @@ def test_miner_reveal_keeps_strategy_and_separates_statements() -> None:
         revealed.proof_code or "",
         revealed.miner_hotkey or "",
         revealed.salt or "",
+        task_id="task-shared",
     )
 
-    other = miner.forward(
+    other = forward(
         FormalTheoremSynapse(
             task_id="task-shared",
             theorem_name="other",

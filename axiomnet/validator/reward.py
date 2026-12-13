@@ -1,23 +1,72 @@
-"""AxiomNet Validator scoring: Axiom Hard-Gate, AST Clone Slashing, and Proof Golf."""
+"""
+Per-challenge scoring: gates -> duplicate collapse -> winner / runner-up payout.
+
+Every submission is processed in commit order (earliest Phase-1 commit first):
+
+=====  ===============================================  =====================
+Step   Check                                            Failure status
+=====  ===============================================  =====================
+1      reveal matches the Phase-1 commitment            REJECTED_COMMIT
+2      static sanitizer (sorry, axiom, #exit, macros)   REJECTED_AXIOM
+3      single theorem + statement == challenge          REJECTED_STATEMENT
+4      duplicate of an earlier *eligible* proof         SLASHED_CLONE
+5      Lean kernel + ``#print axioms`` whitelist        REJECTED_COMPILE / REJECTED_AXIOM
+=====  ===============================================  =====================
+
+Duplicates are detected *before* compiling, so a Sybil flood of copies costs the
+validator one kernel check.
+
+Payout over the eligible set E (scores sum to 1 whenever E is non-empty):
+
+* **Winner** = shortest proof (normalised tokens); ties -> earliest commit -> a per-task
+  hash of the hotkey. It receives ``WINNER_SHARE`` (80 %), or 100 % if it is alone.
+* **Runner-up pool** (20 %) is split among the other eligible proofs in proportion to
+  ``golf_i = 0.70 + 0.30 * L_min / L_i``.
+
+Why this split: extra hotkeys of one operator can never win more than one task, and
+together they can at most share the 20 % pool. Copies are worth nothing, and padding a
+proof makes it longer, which can only lower its rank and golf factor.
+"""
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
-from axiomnet.verifier.anti_cheat import structural_similarity, verify_commitment
+from axiomnet.verifier.anti_cheat import (
+    extract_tactic_metrics,
+    extract_theorem_name,
+    proof_fingerprint,
+    sanitize_lean_submission,
+    structural_similarity,
+    verify_commitment,
+)
 from axiomnet.verifier.lean_kernel import VerificationResult, verify_lean_submission
+
+WINNER_SHARE = 0.80
+RUNNER_UP_POOL = 0.20
+GOLF_FLOOR = 0.70
+CLONE_SIMILARITY_THRESHOLD = 0.88
+
+STATUS_WINNER = "WINNER"
+STATUS_PASSED = "PASSED"
+STATUS_CLONE = "SLASHED_CLONE"
+STATUS_AXIOM = "REJECTED_AXIOM"
+STATUS_COMMIT = "REJECTED_COMMIT"
+STATUS_STATEMENT = "REJECTED_STATEMENT"
+STATUS_COMPILE = "REJECTED_COMPILE"
 
 
 @dataclass
 class MinerSubmission:
-    """Miner Phase-1 Commit + Phase-2 Reveal submission record."""
+    """Phase-1 commitment + Phase-2 reveal of one miner for one task."""
 
     uid: int
     miner_name: str
     miner_hotkey: str
     commitment: str
-    commit_timestamp: float
+    commit_timestamp: float  # commit latency (s) measured by the validator, or a timestamp
     proof_code: str
     salt: str
     strategy: str = "unknown"
@@ -25,7 +74,7 @@ class MinerSubmission:
 
 @dataclass
 class EvaluatedMiner:
-    """Full audit & reward outcome for a single Miner in an Epoch."""
+    """Audit trail and payout of a single miner for one task."""
 
     uid: int
     miner_name: str
@@ -36,183 +85,180 @@ class EvaluatedMiner:
     uniqueness_factor: float
     proof_golf_factor: float
     raw_score: float
-    normalized_weight: float
-    status: str  # "WINNER" | "PASSED" | "SLASHED_CLONE" | "REJECTED_AXIOM" | "REJECTED_COMMIT" | "REJECTED_COMPILE"
+    normalized_weight: float  # this task's payout share (sums to 1 over the task)
+    status: str  # WINNER | PASSED | SLASHED_CLONE | REJECTED_AXIOM | REJECTED_COMMIT | REJECTED_STATEMENT | REJECTED_COMPILE
     audit_notes: List[str] = field(default_factory=list)
+    commit_timestamp: float = 0.0
+    rank: Optional[int] = None
+    duplicate_of_uid: Optional[int] = None
+    proof_code: str = ""  # the revealed submission, kept for audit trails and the Arena UI
+
+
+def _tiebreak(task_id: str, hotkey: str) -> str:
+    return hashlib.sha256(f"{task_id}|{hotkey}".encode("utf-8")).hexdigest()
+
+
+def _placeholder_result(sub: MinerSubmission, backend: str, errors: List[str], kind: str) -> VerificationResult:
+    """Result for submissions that are rejected before the kernel is ever invoked."""
+    metrics = extract_tactic_metrics(sub.proof_code)
+    return VerificationResult(
+        valid=False,
+        backend=backend,
+        compile_ms=0.0,
+        theorem_name=extract_theorem_name(sub.proof_code),
+        ast_hash=proof_fingerprint(sub.proof_code),
+        token_length=metrics["normalized_token_count"],
+        tactic_steps=metrics["tactic_step_count"],
+        errors=errors,
+        failure_kind=kind,
+        assurance="rejected_before_kernel",
+        note={
+            "commit": "Rejected before compilation: the reveal does not match the Phase-1 commitment.",
+            "duplicate": "Not compiled: duplicate of an earlier eligible proof.",
+        }.get(kind, "Rejected before compilation."),
+    )
 
 
 def score_epoch_submissions(
     submissions: List[MinerSubmission],
     expected_statement: Optional[str] = None,
     max_compile_ms: int = 10000,
-    clone_similarity_threshold: float = 0.88,
+    clone_similarity_threshold: float = CLONE_SIMILARITY_THRESHOLD,
     prefer_cli: bool = True,
+    task_id: str = "",
+    runner_up_pool: float = RUNNER_UP_POOL,
 ) -> List[EvaluatedMiner]:
-    """
-    Evaluate all miner submissions for an epoch and compute Yuma-ready weights.
+    """Evaluate all submissions for one task and return per-miner payout shares."""
+    ordered = sorted(
+        submissions,
+        key=lambda s: (s.commit_timestamp, _tiebreak(task_id, s.miner_hotkey)),
+    )
+    evaluated: List[EvaluatedMiner] = []
+    eligible: List[EvaluatedMiner] = []
+    eligible_proofs: Dict[int, str] = {}
 
-    Pipeline:
-      1. Sort by Phase-1 commit timestamp, then UID (earliest commit wins ties/clones).
-      2. Verify Phase-2 Reveal matches Phase-1 Commitment hash.
-      3. Run Zero-Trust Lean 4 verifier (`sorryAx` check, axiom whitelist, compile timeout).
-      4. Run Alpha-Normalized AST structural clone detection against earlier valid proofs.
-      5. Apply Proof-Golf compactness bonus: `0.70 + 0.30 * (L_min / L_i)`.
-      6. Normalize weights to sum to 1.0 across passing non-clone miners.
-    """
-    ordered = sorted(submissions, key=lambda s: (s.commit_timestamp, s.uid))
-    pre_results: List[Dict[str, object]] = []
-    accepted_proofs: List[MinerSubmission] = []
+    def record(sub: MinerSubmission, ver: VerificationResult, status: str, notes: List[str],
+               commit_ok: bool, duplicate_of: Optional[int] = None) -> EvaluatedMiner:
+        item = EvaluatedMiner(
+            uid=sub.uid,
+            miner_name=sub.miner_name,
+            miner_hotkey=sub.miner_hotkey,
+            strategy=sub.strategy,
+            commit_verified=commit_ok,
+            verification=ver,
+            uniqueness_factor=0.0,
+            proof_golf_factor=0.0,
+            raw_score=0.0,
+            normalized_weight=0.0,
+            status=status,
+            audit_notes=notes,
+            commit_timestamp=sub.commit_timestamp,
+            duplicate_of_uid=duplicate_of,
+            proof_code=sub.proof_code,
+        )
+        evaluated.append(item)
+        return item
 
     for sub in ordered:
-        notes: List[str] = []
-        commit_ok = verify_commitment(
-            sub.commitment, sub.proof_code, sub.miner_hotkey, sub.salt
-        )
-        ver = verify_lean_submission(
-            sub.proof_code,
-            expected_statement=expected_statement,
-            max_compile_ms=max_compile_ms,
-            prefer_cli=prefer_cli,
-        )
-
-        if not commit_ok:
-            notes.append("Phase-2 reveal hash mismatch against Phase-1 commitment")
-            pre_results.append(
-                {
-                    "sub": sub,
-                    "commit_ok": False,
-                    "ver": ver,
-                    "uniqueness": 0.0,
-                    "status": "REJECTED_COMMIT",
-                    "notes": notes,
-                }
+        # 1. Commit-reveal binding.
+        if not verify_commitment(sub.commitment, sub.proof_code, sub.miner_hotkey, sub.salt, task_id):
+            ver = _placeholder_result(
+                sub, "commit_check", ["Phase-2 reveal does not match the Phase-1 commitment"], "commit"
             )
+            record(sub, ver, STATUS_COMMIT, ["Phase-2 reveal hash mismatch against Phase-1 commitment"], False)
             continue
 
-        if not ver.valid:
-            status = (
-                "REJECTED_AXIOM"
-                if ver.backend == "anti_cheat_sanitizer" or any("axiom" in e.lower() or "sorry" in e.lower() for e in ver.errors)
-                else "REJECTED_COMPILE"
+        # 2. Static sanitizer (cheap, no compiler).
+        sanitized = sanitize_lean_submission(sub.proof_code)
+        if not sanitized.passed:
+            ver = verify_lean_submission(
+                sub.proof_code, expected_statement, max_compile_ms=max_compile_ms, prefer_cli=prefer_cli
             )
-            notes.extend(ver.errors)
-            pre_results.append(
-                {
-                    "sub": sub,
-                    "commit_ok": True,
-                    "ver": ver,
-                    "uniqueness": 0.0,
-                    "status": status,
-                    "notes": notes,
-                }
-            )
+            record(sub, ver, STATUS_AXIOM, list(sanitized.violations), True)
             continue
 
-        # Anti-Sybil / Anti-Copycat: compare alpha-normalized AST against earlier accepted commits
-        clone_of: Optional[str] = None
-        max_sim = 0.0
-        for prev in accepted_proofs:
-            sim = structural_similarity(sub.proof_code, prev.proof_code)
-            if sim > max_sim:
-                max_sim = sim
+        # 4. Duplicate collapse against earlier eligible proofs (before compiling).
+        fingerprint = proof_fingerprint(sub.proof_code)
+        duplicate: Optional[EvaluatedMiner] = None
+        best_sim = 0.0
+        for prev in eligible:
+            sim = 1.0 if prev.verification.ast_hash == fingerprint else structural_similarity(
+                sub.proof_code, eligible_proofs[prev.uid]
+            )
+            best_sim = max(best_sim, sim)
             if sim >= clone_similarity_threshold:
-                clone_of = prev.miner_name
+                duplicate = prev
                 break
 
-        if clone_of is not None:
-            notes.append(
-                f"Alpha-normalized AST structural clone of earlier commit `{clone_of}` "
-                f"(similarity={max_sim:.1%}); slashed to 0.0"
-            )
-            pre_results.append(
-                {
-                    "sub": sub,
-                    "commit_ok": True,
-                    "ver": ver,
-                    "uniqueness": 0.0,
-                    "status": "SLASHED_CLONE",
-                    "notes": notes,
-                }
+        if duplicate is not None:
+            ver = _placeholder_result(sub, "duplicate_check", [], "duplicate")
+            record(
+                sub,
+                ver,
+                STATUS_CLONE,
+                [
+                    f"Duplicate of UID {duplicate.uid} (`{duplicate.miner_name}`, committed earlier): "
+                    f"similarity={best_sim:.0%} after stripping comments, renaming locals and "
+                    "removing no-op tactics -> payout 0"
+                ],
+                True,
+                duplicate_of=duplicate.uid,
             )
             continue
 
-        accepted_proofs.append(sub)
-        if ver.backend == "deterministic_sim":
-            notes.append(
-                f"Simulation accepted in {ver.compile_ms}ms. Lean 4 kernel did not run."
-            )
-        elif ver.backend == "lean4_cli":
-            notes.append(f"Verified with lean --trust=0 in {ver.compile_ms}ms")
-        else:
-            notes.append(f"Verified cleanly via `{ver.backend}` in {ver.compile_ms}ms")
-        pre_results.append(
-            {
-                "sub": sub,
-                "commit_ok": True,
-                "ver": ver,
-                "uniqueness": 1.0,
-                "status": "PASSED",
-                "notes": notes,
-            }
+        # 3 + 5. Statement binding and Lean kernel (verify_lean_submission does both).
+        ver = verify_lean_submission(
+            sub.proof_code, expected_statement, max_compile_ms=max_compile_ms, prefer_cli=prefer_cli
         )
+        notes: List[str] = list(ver.notes)
+        if not ver.valid:
+            if ver.failure_kind == "statement":
+                status = STATUS_STATEMENT
+            elif ver.failure_kind in ("sanitizer", "axiom"):
+                status = STATUS_AXIOM
+            else:
+                status = STATUS_COMPILE
+            record(sub, ver, status, list(ver.errors) + notes, True)
+            continue
 
-    # Proof Golf shortest-AST baseline across passing non-clone submissions
-    valid_lengths = [
-        item["ver"].token_length  # type: ignore[union-attr]
-        for item in pre_results
-        if item["uniqueness"] > 0.0  # type: ignore[operator]
-    ]
-    min_tokens = min(valid_lengths) if valid_lengths else 1
+        check = "Lean kernel" if ver.kernel_checked else "SIMULATED check (Lean not installed)"
+        notes.insert(0, f"{check} passed via `{ver.backend}` in {ver.compile_ms} ms")
+        item = record(sub, ver, STATUS_PASSED, notes, True)
+        item.uniqueness_factor = 1.0
+        eligible.append(item)
+        eligible_proofs[item.uid] = sub.proof_code
 
-    evaluated: List[EvaluatedMiner] = []
-    for item in pre_results:
-        sub: MinerSubmission = item["sub"]  # type: ignore[assignment]
-        ver: VerificationResult = item["ver"]  # type: ignore[assignment]
-        uniq: float = item["uniqueness"]  # type: ignore[assignment]
-        notes: List[str] = item["notes"]  # type: ignore[assignment]
-        status: str = item["status"]  # type: ignore[assignment]
-
-        if uniq > 0.0:
-            golf = round(0.70 + 0.30 * (min_tokens / max(1, ver.token_length)), 4)
-            raw_score = round(uniq * golf, 4)
-            notes.append(f"Proof Golf compactness factor={golf:.4f} (tokens={ver.token_length}, best={min_tokens})")
-        else:
-            golf = 0.0
-            raw_score = 0.0
-
-        evaluated.append(
-            EvaluatedMiner(
-                uid=sub.uid,
-                miner_name=sub.miner_name,
-                miner_hotkey=sub.miner_hotkey,
-                strategy=sub.strategy,
-                commit_verified=bool(item["commit_ok"]),
-                verification=ver,
-                uniqueness_factor=uniq,
-                proof_golf_factor=golf,
-                raw_score=raw_score,
-                normalized_weight=0.0,
-                status=status,
-                audit_notes=notes,
-            )
+    # Payout: winner = shortest proof, ties -> earliest commit -> per-task hash.
+    if eligible:
+        ranked = sorted(
+            eligible,
+            key=lambda m: (m.verification.token_length, m.commit_timestamp, _tiebreak(task_id, m.miner_hotkey)),
         )
+        min_tokens = max(1, ranked[0].verification.token_length)
+        for idx, item in enumerate(ranked):
+            item.rank = idx + 1
+            item.proof_golf_factor = round(
+                GOLF_FLOOR + (1.0 - GOLF_FLOOR) * (min_tokens / max(1, item.verification.token_length)), 4
+            )
 
-    _assign_normalized_weights(evaluated)
+        winner, others = ranked[0], ranked[1:]
+        pool = runner_up_pool if others else 0.0
+        winner.raw_score = round(1.0 - pool, 4)
+        winner.status = STATUS_WINNER
+        golf_total = sum(m.proof_golf_factor for m in others)
+        for item in others:
+            item.raw_score = round(pool * item.proof_golf_factor / golf_total, 4) if golf_total else 0.0
+        # Rounding to 4 decimals can leave +-0.0001; absorb it in the pool so the winner stays at 80 %.
+        drift = round(1.0 - sum(m.raw_score for m in ranked), 4)
+        absorber = others[0] if others else winner
+        absorber.raw_score = round(max(0.0, absorber.raw_score + drift), 4)
+        for item in ranked:
+            item.normalized_weight = item.raw_score
+            role = "winner (shortest proof)" if item is winner else f"runner-up #{item.rank - 1}"
+            item.audit_notes.append(
+                f"{role}: tokens={item.verification.token_length} (best={min_tokens}), "
+                f"golf={item.proof_golf_factor:.2f}, payout={item.raw_score:.2%}"
+            )
 
-    # Re-sort by uid for deterministic Yuma weight vector alignment
     evaluated.sort(key=lambda m: m.uid)
     return evaluated
-
-
-def _assign_normalized_weights(evaluated: List[EvaluatedMiner]) -> None:
-    """Scale raw scores to a 4-decimal weight vector that sums to 1."""
-    total_raw = sum(m.raw_score for m in evaluated)
-    if total_raw <= 0:
-        return
-    winner = max(evaluated, key=lambda m: m.raw_score)
-    for m in evaluated:
-        m.normalized_weight = round(m.raw_score / total_raw, 4)
-        if m.uid == winner.uid and m.raw_score > 0:
-            m.status = "WINNER"
-    drift = round(1.0 - sum(m.normalized_weight for m in evaluated), 4)
-    winner.normalized_weight = round(max(0.0, winner.normalized_weight + drift), 4)

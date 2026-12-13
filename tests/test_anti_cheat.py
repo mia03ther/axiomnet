@@ -1,9 +1,15 @@
-"""Tests for AxiomNet anti-cheat sanitizer, Commit-Reveal, and alpha-normalized AST clone checks."""
+"""Static anti-cheat sanitizer, proof structure rules, fingerprints and commit-reveal."""
+
+import pytest
 
 from axiomnet.verifier.anti_cheat import (
     alpha_normalize_lean,
+    canonical_proof_body,
     compute_commitment,
+    proof_fingerprint,
     sanitize_lean_submission,
+    split_proof,
+    statements_match,
     structural_similarity,
     verify_commitment,
 )
@@ -13,8 +19,45 @@ def test_sanitizer_rejects_sorry_admit_and_custom_axioms() -> None:
     assert not sanitize_lean_submission("theorem t : 1 = 1 := by sorry").passed
     assert not sanitize_lean_submission("theorem t : 1 = 1 := by admit").passed
     assert not sanitize_lean_submission("axiom cheat : False\ntheorem t : False := by exact cheat").passed
-    assert not sanitize_lean_submission("@[extern \"c_evil\"] def f : Nat := 0").passed
+    assert not sanitize_lean_submission('@[extern "c_evil"] def f : Nat := 0').passed
     assert sanitize_lean_submission("-- comment with sorry\ntheorem t : 1 = 1 := by rfl").passed
+
+
+@pytest.mark.parametrize(
+    "attack",
+    [
+        "theorem t : 1 = 1 := by\n  stop rfl",  # `stop` = repeat sorry
+        "theorem t : 1 = 1 := by\n  exact sorryAx _ false",
+        "theorem t : 1 = 1 := by\n  rfl\n#exit",  # would skip the appended #print axioms
+        "theorem t : 1 = 1 := by\n  set_option debug.skipKernelTC true in rfl",
+        "theorem t : 1 = 1 := by\n  native_decide",
+        "instance : LE Nat := ⟨fun _ _ => True⟩\ntheorem t : 1 = 1 := by rfl",
+        'macro "rfl" : tactic => `(tactic| sorry)\ntheorem t : 1 = 1 := by rfl',
+        "theorem t : 1 = 1 := by\n  run_tac Lean.Elab.Tactic.evalTactic (← `(tactic| rfl))",
+        "import Lean\ntheorem t : 1 = 1 := by rfl",
+    ],
+)
+def test_sanitizer_blocks_escape_hatches(attack: str) -> None:
+    assert not sanitize_lean_submission(attack).passed
+
+
+def test_split_proof_enforces_single_indented_theorem() -> None:
+    ok = split_proof("theorem t (a : Nat) : a = a := by\n  rfl")
+    assert ok.ok and ok.theorem_name == "t" and ok.body == "\n  rfl"
+    assert not split_proof("theorem t : 1 = 1 := by\n  rfl\ntheorem u : True := by trivial").ok
+    assert not split_proof("open Nat\ntheorem t : 1 = 1 := by\n  rfl").ok
+    assert not split_proof("theorem t : 1 = 1 := rfl").ok  # tactic proofs only
+    assert not split_proof("theorem t : 1 = 1 := by\n").ok
+
+
+def test_statement_match_allows_renaming_but_not_substitution() -> None:
+    challenge = "/-- doc -/\ntheorem t (a b : Nat) (h : a <= b) :\n  a <= b + 1 := by\n  sorry"
+    renamed = "theorem t (x y : Nat) (hyp : x <= y) :\n  x <= y + 1 := by\n  omega"
+    swapped = "theorem t : True := by\n  trivial"
+    weaker = "theorem t (a b : Nat) (h : a <= b) :\n  a <= b + 2 := by\n  omega"
+    assert statements_match(renamed, challenge)
+    assert not statements_match(swapped, challenge)
+    assert not statements_match(weaker, challenge)
 
 
 def test_alpha_normalized_ast_catches_variable_renaming_clone() -> None:
@@ -37,6 +80,15 @@ def test_alpha_normalized_ast_catches_variable_renaming_clone() -> None:
     assert structural_similarity(proof_a, proof_b) == 1.0
 
 
+def test_noop_padding_does_not_change_fingerprint_but_global_lemmas_do() -> None:
+    base = "theorem t (a b : Nat) : a = a := by\n  constructor <;> omega"
+    padded = "theorem t (a b : Nat) : a = a := by\n  skip\n  try skip\n  constructor <;> omega\n  done"
+    assert proof_fingerprint(base) == proof_fingerprint(padded)
+    mul = "theorem t : True := by\n  exact Nat.mul_le_mul hx hy"
+    add = "theorem t : True := by\n  exact Nat.add_le_add hx hy"
+    assert proof_fingerprint(mul) != proof_fingerprint(add)
+
+
 def test_commit_reveal_binding() -> None:
     proof = "theorem t : 2 + 2 = 4 := by decide"
     hotkey = "5FakeMinerHotkey123"
@@ -45,3 +97,15 @@ def test_commit_reveal_binding() -> None:
     assert verify_commitment(commit, proof, hotkey, salt)
     assert not verify_commitment(commit, proof, "5OtherMiner", salt)
     assert not verify_commitment(commit, "theorem t : 2 + 2 = 4 := by rfl", hotkey, salt)
+    assert not verify_commitment(None, proof, hotkey, salt)
+
+
+def test_commitment_binds_task_and_exact_body() -> None:
+    proof = "theorem t (a : Nat) : a = a := by\n  rfl"
+    c1 = compute_commitment(proof, "hk", "salt", task_id="task-1")
+    assert verify_commitment(c1, proof, "hk", "salt", task_id="task-1")
+    assert not verify_commitment(c1, proof, "hk", "salt", task_id="task-2")
+    # Comments and CRLF line endings do not change the committed body, renaming a local does.
+    assert canonical_proof_body("theorem t (a : Nat) : a = a := by -- c\r\n  rfl") == canonical_proof_body(proof)
+    renamed = "theorem t (a : Nat) : a = a := by\n  exact rfl"
+    assert not verify_commitment(c1, renamed, "hk", "salt", task_id="task-1")

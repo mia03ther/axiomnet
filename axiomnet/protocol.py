@@ -1,33 +1,60 @@
-"""Wire protocol definitions for AxiomNet (compatible with bittensor.Synapse)."""
+"""
+Wire protocol for AxiomNet.
 
-from __future__ import annotations
+``FormalTheoremSynapse`` subclasses ``bittensor.Synapse`` when a compatible SDK
+(bittensor 9.x / 10.x) is installed and falls back to a plain pydantic model otherwise,
+so local demos and tests never need the SDK.
+
+NOTE: this module intentionally does not use ``from __future__ import annotations``;
+bittensor's Axon inspects real (non-string) type annotations.
+"""
 
 from typing import Dict, List, Optional
 
+BITTENSOR_IMPORT_ERROR: Optional[str] = None
 try:
     import bittensor as bt  # type: ignore
 
     _BaseSynapse = bt.Synapse
     BITTENSOR_AVAILABLE = True
-except ImportError:  # pragma: no cover - standalone fallback when bittensor SDK isn't installed
+except ImportError:  # pragma: no cover - depends on the environment
+    _BaseSynapse = None
+    BITTENSOR_AVAILABLE = False
+    BITTENSOR_IMPORT_ERROR = "bittensor is not installed"
+except AttributeError:  # pragma: no cover - bittensor>=11 removed Synapse/Axon/Dendrite
+    _BaseSynapse = None
+    BITTENSOR_AVAILABLE = False
+    BITTENSOR_IMPORT_ERROR = (
+        "the installed bittensor has no Synapse/Axon/Dendrite (bittensor>=11); "
+        "install the supported SDK with: pip install \"bittensor>=9,<11\""
+    )
+
+if _BaseSynapse is None:
     from pydantic import BaseModel
 
     class _FallbackSynapse(BaseModel):
-        """Lightweight standalone Synapse drop-in for local simulation and CI tests."""
+        """Standalone Synapse stand-in for local simulation and CI."""
 
         model_config = {"extra": "allow"}
 
     _BaseSynapse = _FallbackSynapse
-    BITTENSOR_AVAILABLE = False
 
 
 class FormalTheoremSynapse(_BaseSynapse):
     """
-    Protocol packet broadcast by Validators to Miners and returned with formal proofs.
+    Validator -> miner challenge and miner -> validator answer.
 
-    Supports two-phase Commit-Reveal to prevent miner front-running / proof copying:
-      - Phase 1 (Commit): Miner sets `proof_commitment = SHA256(normalized_proof + hotkey + salt)`
-      - Phase 2 (Reveal): Miner sets `proof_code`, `salt`, and `miner_hotkey`
+    Two-phase commit-reveal (both phases carry the same ``task_id``):
+
+    * ``phase="commit"``: the miner solves the theorem and returns only
+      ``proof_commitment = SHA256("axiomnet-commit-v1" | task_id | SHA256(body) | hotkey | salt)``.
+    * ``phase="reveal"`` (sent only to miners that committed in time): the miner returns
+      ``proof_code`` and ``salt``. The validator recomputes the commitment with the miner's
+      *registered* hotkey; any mismatch scores 0.
+
+    ``proof_code`` must be a single ``theorem ... := by <tactics>`` declaration. The
+    validator re-attaches the tactic body to its own copy of ``lean_statement`` before
+    running the Lean kernel, so changing the statement never helps.
     """
 
     # Validator -> Miner inputs
@@ -35,7 +62,7 @@ class FormalTheoremSynapse(_BaseSynapse):
     theorem_name: str = ""
     lean_statement: str = ""
     difficulty: str = "medium"
-    max_compile_ms: int = 3000
+    max_compile_ms: int = 10000
     phase: str = "reveal"  # "commit" | "reveal"
     epoch: int = 1
 
@@ -48,7 +75,7 @@ class FormalTheoremSynapse(_BaseSynapse):
     declared_tactics: List[str] = []
 
     def deserialize(self) -> Dict[str, Optional[str]]:
-        """Extract miner response payload for validator verification."""
+        """Miner response payload as a dict (validators query with ``deserialize=False``)."""
         return {
             "task_id": self.task_id,
             "theorem_name": self.theorem_name,

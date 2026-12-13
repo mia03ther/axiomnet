@@ -1,11 +1,19 @@
-"""Central registry for AxiomNet formal verification benchmark theorems (15 invariants + disproofs)."""
+"""
+Registry of the 15 built-in Lean 4 benchmark theorems (13 invariants + 2 red-team disproofs).
+
+Each ``benchmarks/theorems/<id>.lean`` file holds the statement *and* a reference proof.
+Challenges are produced by replacing the proof with ``sorry``. All reference proofs use core
+Lean 4 only (no Mathlib) and are re-checked with the real kernel + axiom audit in CI
+(``scripts/verify_benchmarks.py --require-lean``).
+"""
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Tuple
 
 _THEOREMS_DIR = Path(__file__).resolve().parent.parent / "benchmarks" / "theorems"
 
@@ -139,7 +147,12 @@ def _strip_proof_to_sorry(full_lean_source: str) -> str:
 
 
 def load_benchmarks() -> List[BenchmarkTheorem]:
-    """Load all benchmark `.lean` theorem specifications from disk."""
+    """Load all benchmark `.lean` theorem specifications (cached after the first read)."""
+    return list(_load_benchmarks_cached())
+
+
+@lru_cache(maxsize=1)
+def _load_benchmarks_cached() -> Tuple[BenchmarkTheorem, ...]:
     items: List[BenchmarkTheorem] = []
     missing: List[str] = []
     for theorem_id, meta in _CATALOG_META.items():
@@ -162,7 +175,7 @@ def load_benchmarks() -> List[BenchmarkTheorem]:
         )
     if missing:
         raise FileNotFoundError("Missing Lean benchmark files: " + ", ".join(missing))
-    return items
+    return tuple(items)
 
 
 def get_benchmark(theorem_id: str) -> BenchmarkTheorem:

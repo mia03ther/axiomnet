@@ -1,4 +1,4 @@
-"""Neuro-symbolic Lean 4 proof search engine with compiler-in-the-loop feedback."""
+"""Reference miner: symbolic tactic search with compiler-in-the-loop checks + optional LLM repair."""
 
 from __future__ import annotations
 
@@ -7,11 +7,9 @@ import re
 from dataclasses import dataclass
 from typing import List, Optional
 
-import httpx
-
 from axiomnet.verifier.lean_kernel import verify_lean_submission
 
-# Ordered heuristic tactic candidates from cleanest/shortest (Proof Golf) to specialized lemmas/disproofs
+# Ordered candidates from shortest (best Proof-Golf score) to specialised lemmas/disproofs.
 SYMBOLIC_TACTIC_CATALOG: List[str] = [
     "omega",
     "constructor <;> omega",
@@ -28,7 +26,7 @@ SYMBOLIC_TACTIC_CATALOG: List[str] = [
 
 
 def _prioritize_tactics(lean_statement: str) -> List[str]:
-    """Order symbolic tactic candidates by theorem goal signature for fast convergence."""
+    """Order symbolic tactic candidates by goal shape for fast convergence."""
     prioritized: List[str] = []
     if "¬ (∀" in lean_statement and "bal - fee" in lean_statement:
         prioritized.append("intro h\n  have h0 := h 0 1\n  omega")
@@ -45,9 +43,9 @@ def _prioritize_tactics(lean_statement: str) -> List[str]:
     elif "/\\" in lean_statement:
         prioritized.append("constructor <;> omega")
 
-    for t in SYMBOLIC_TACTIC_CATALOG:
-        if t not in prioritized:
-            prioritized.append(t)
+    for tactic in SYMBOLIC_TACTIC_CATALOG:
+        if tactic not in prioritized:
+            prioritized.append(tactic)
     return prioritized
 
 
@@ -62,25 +60,32 @@ class ProverResult:
 
 
 def _substitute_sorry(lean_statement: str, tactic_block: str) -> str:
-    """Replace trailing `:= by sorry` (or `sorry`) with candidate tactic block."""
+    """Replace the trailing ``:= by sorry`` placeholder of a challenge with a tactic block."""
     if re.search(r":=\s*by\s+sorry\b", lean_statement):
-        return re.sub(r":=\s*by\s+sorry\b", f":= by\n  {tactic_block}", lean_statement, count=1)
+        return re.sub(
+            r":=\s*by\s+sorry\b",
+            lambda _m: f":= by\n  {tactic_block}",
+            lean_statement,
+            count=1,
+        )
     if re.search(r"\bsorry\b", lean_statement):
-        return re.sub(r"\bsorry\b", tactic_block, lean_statement, count=1)
+        return re.sub(r"\bsorry\b", lambda _m: tactic_block, lean_statement, count=1)
     return f"{lean_statement.rstrip()} := by\n  {tactic_block}"
 
 
 def _query_llm_tactic(lean_statement: str, last_error: str = "") -> Optional[str]:
     """
-    Query an OpenAI-compatible LLM endpoint if configured via environment variables.
+    Ask an OpenAI-compatible endpoint for a tactic body (optional).
 
-    Env vars:
-      - AXIOMNET_LLM_API_KEY
-      - AXIOMNET_LLM_BASE_URL (default https://api.openai.com/v1)
-      - AXIOMNET_LLM_MODEL (default gpt-4o-mini)
+    Env vars: ``AXIOMNET_LLM_API_KEY``, ``AXIOMNET_LLM_BASE_URL`` (default
+    https://api.openai.com/v1), ``AXIOMNET_LLM_MODEL`` (default gpt-4o-mini).
     """
     api_key = os.getenv("AXIOMNET_LLM_API_KEY", "").strip()
     if not api_key:
+        return None
+    try:
+        import httpx  # imported lazily: the LLM path is optional
+    except ImportError:
         return None
 
     base_url = os.getenv("AXIOMNET_LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/")
@@ -91,7 +96,6 @@ def _query_llm_tactic(lean_statement: str, last_error: str = "") -> Optional[str
         "Return ONLY the tactic body that replaces `sorry`.\n\n"
         f"{lean_statement}{error_note}"
     )
-
     try:
         resp = httpx.post(
             f"{base_url}/chat/completions",
@@ -105,7 +109,6 @@ def _query_llm_tactic(lean_statement: str, last_error: str = "") -> Optional[str
         )
         resp.raise_for_status()
         content = resp.json()["choices"][0]["message"]["content"].strip()
-        # Strip markdown fences if present
         content = re.sub(r"^```(?:lean4|lean)?\s*|\s*```$", "", content, flags=re.DOTALL).strip()
         return content or None
     except Exception:
@@ -113,16 +116,18 @@ def _query_llm_tactic(lean_statement: str, last_error: str = "") -> Optional[str
 
 
 class NeuroSymbolicProver:
-    """
-    Compiler-in-the-loop Lean 4 prover combining symbolic tactic search with optional LLM guidance.
-    """
+    """Compiler-in-the-loop prover: symbolic tactic search first, optional LLM repair second."""
 
-    def solve(self, lean_statement: str, max_compile_ms: int = 10000) -> ProverResult:
-        """Search for the shortest verified Lean 4 proof."""
+    def solve(
+        self,
+        lean_statement: str,
+        max_compile_ms: int = 10000,
+        prefer_cli: bool = True,
+    ) -> ProverResult:
+        """Search for the shortest proof that passes the same checks validators run."""
         attempts = 0
         last_error = ""
 
-        # Stage 1: Fast symbolic tactic search (zero LLM cost, optimizes Proof Golf length)
         for tactic in _prioritize_tactics(lean_statement):
             attempts += 1
             candidate = _substitute_sorry(lean_statement, tactic)
@@ -130,17 +135,12 @@ class NeuroSymbolicProver:
                 candidate,
                 expected_statement=lean_statement,
                 max_compile_ms=max_compile_ms,
+                prefer_cli=prefer_cli,
             )
             if res.valid:
-                return ProverResult(
-                    solved=True,
-                    proof_code=candidate,
-                    strategy=f"symbolic:{tactic}",
-                    attempts=attempts,
-                )
+                return ProverResult(True, candidate, f"symbolic:{tactic}", attempts)
             last_error = "; ".join(res.errors)
 
-        # Stage 2: Optional LLM tactic synthesis with compiler error feedback
         for repair_round in range(2):
             llm_tactic = _query_llm_tactic(lean_statement, last_error)
             if not llm_tactic:
@@ -151,46 +151,54 @@ class NeuroSymbolicProver:
                 candidate,
                 expected_statement=lean_statement,
                 max_compile_ms=max_compile_ms,
+                prefer_cli=prefer_cli,
             )
             if res.valid:
-                return ProverResult(
-                    solved=True,
-                    proof_code=candidate,
-                    strategy=f"llm_repair_round_{repair_round + 1}",
-                    attempts=attempts,
-                )
+                return ProverResult(True, candidate, f"llm_repair_round_{repair_round + 1}", attempts)
             last_error = "; ".join(res.errors)
 
-        fallback = _substitute_sorry(lean_statement, "omega")
-        return ProverResult(
-            solved=False,
-            proof_code=fallback,
-            strategy="unsolved",
-            attempts=attempts,
-        )
+        return ProverResult(False, _substitute_sorry(lean_statement, "omega"), "unsolved", attempts)
+
+
+def _split_at_body(source: str) -> tuple[str, str]:
+    match = re.search(r":=\s*by\b", source)
+    if not match:
+        return source, ""
+    return source[: match.end()], source[match.end():]
+
+
+def _rename_header_variables(header: str) -> str:
+    """Rename every bound variable in a theorem header (alpha-equivalent copy)."""
+    renamed = header
+    for group in re.findall(r"\(([A-Za-z_][\w' ]*?)\s*:\s*(?:Nat|Bool|Int)\)", header):
+        for name in group.split():
+            renamed = re.sub(rf"\b{re.escape(name)}\b", f"{name}_cp", renamed)
+    return renamed
 
 
 def build_adversarial_persona_proof(persona: str, lean_statement: str, honest_proof: str) -> str:
-    """
-    Generate deterministic miner archetypes for Epoch simulation & adversarial stress tests.
-    """
+    """Deterministic miner archetypes used by the epoch simulation and stress tests."""
     if persona == "alpha_prover":
         return honest_proof
     if persona == "sorry_cheater":
         return lean_statement
     if persona == "axiom_cheater":
-        patched = re.sub(r":=\s*by\s+sorry\b", ":= by exact fake_axiom", lean_statement)
+        patched = re.sub(r":=\s*by\s+sorry\b", ":= by exact fake_axiom _", lean_statement)
         return f"axiom fake_axiom : ∀ (P : Prop), P\n{patched}"
     if persona == "ast_copycat":
-        # Renames local tactics/comments while keeping identical AST structure to honest_proof
-        body_comment = "-- independent original solution by miner 3\n"
-        renamed = re.sub(r"\btotal_assets\b", "v_total_cap", honest_proof)
-        renamed = re.sub(r"\buser_bal\b", "v_user_share", renamed)
-        renamed = re.sub(r"\bamount\b", "v_delta", renamed)
-        return body_comment + renamed
+        # Copies the honest proof, renames every bound variable in the statement, adds a
+        # comment and a no-op `skip` line. The fingerprint is still identical.
+        header, body = _split_at_body(honest_proof)
+        disguised_body = re.sub(r"^\n", "\n  skip\n", body, count=1) if body.startswith("\n") else f"\n  skip\n {body}"
+        return "-- independent original solution by miner 3\n" + _rename_header_variables(header) + disguised_body
+    if persona == "statement_swapper":
+        # Proves a trivial statement under the challenge's theorem name.
+        match = re.search(r"\btheorem\s+([A-Za-z_][A-Za-z0-9_']*)", lean_statement)
+        name = match.group(1) if match else "swapped"
+        return f"theorem {name} : True := by\n  trivial"
     if persona == "bloated_prover":
-        body_match = re.search(r":=\s*by\s*([\s\S]+)$", honest_proof)
-        core_body = body_match.group(1).strip() if body_match else "omega"
-        bloated_body = "\n  ".join(["skip"] * 10 + [core_body])
-        return _substitute_sorry(lean_statement, bloated_body)
+        # Valid but verbose: an extra (useless) `have` step before the real proof.
+        header, body = _split_at_body(honest_proof)
+        core = body.strip() or "omega"
+        return f"{header}\n  have h_aux : True := trivial\n  {core}"
     return honest_proof

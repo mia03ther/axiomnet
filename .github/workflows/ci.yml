@@ -8,30 +8,15 @@ on:
 
 jobs:
   test-python-fallback:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install -e .
-      - name: Run full pytest suite (fallback sim)
-        run: pytest -v
-      - name: Run local Miner & Validator smoke demos
-        run: |
-          python scripts/run_local_demo.py
-          python neurons/miner.py --local-demo
-          python neurons/validator.py --local-demo
-
-  test-python-windows:
-    runs-on: windows-latest
+    name: tests (simulation verifier, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     env:
       PYTHONUTF8: "1"
       PYTHONIOENCODING: "utf-8"
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -42,32 +27,34 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install -e .
-      - name: Run pytest and unicode-safe local demos
+      - name: Run pytest (no Lean installed -> simulation backend)
+        run: pytest -v
+      - name: Smoke-run the local demos
         run: |
-          python -m pytest -v
           python scripts/run_local_demo.py
           python neurons/miner.py --local-demo
-          python neurons/validator.py --local-demo
+          python neurons/validator.py --local-demo --epochs 3
 
   verify-and-test-with-real-lean4:
+    name: real Lean 4 kernel (pinned toolchain)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install Lean 4 stable via elan
+      - name: Install pinned Lean toolchain and verify benchmarks + attack corpus
         run: |
-          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain leanprover/lean4:stable
+          bash scripts/setup_lean4.sh
           echo "$HOME/.elan/bin" >> $GITHUB_PATH
-      - name: Compile and axiom-check all 15 Lean 4 theorems (--trust=0)
-        run: bash scripts/setup_lean4.sh
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install -e .
-      - name: Run full pytest suite enforced against REAL Lean 4 CLI kernel
+      - name: Run pytest against the real Lean kernel
         env:
           AXIOMNET_REQUIRE_LEAN_CLI: "1"
         run: pytest -v
+      - name: Local demo must use the kernel
+        run: python scripts/run_local_demo.py --require-lean

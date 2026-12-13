@@ -33,3 +33,8 @@ wallets/
 Thumbs.db
 .vscode/
 .idea/
+
+# AxiomNet runtime state and logs
+.axiomnet/
+scoreboard-*.json
+logs/

@@ -7,26 +7,36 @@ name = "axiomnet"
 version = "0.2.0"
 description = "AxiomNet: Decentralized AI & Lean 4 Formal Verification Subnet on Bittensor"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.10"
 dependencies = [
     "fastapi>=0.115.0",
     "uvicorn>=0.32.0",
     "pydantic>=2.9.0",
-    "httpx>=0.27.0",
 ]
 
 [project.optional-dependencies]
+# Live testnet neurons. bittensor 11 removed Axon/Dendrite/Synapse, so stay on 9.x/10.x.
 bittensor = [
-    "bittensor>=8.0.0",
+    "bittensor>=9.0,<11",
+    "bittensor-cli>=9.0,<10",
     "numpy>=1.26.0",
+]
+llm = [
+    "httpx>=0.27.0",
 ]
 dev = [
     "pytest>=8.3.0",
+    "httpx>=0.27.0",
 ]
 
 [project.scripts]
 axiomnet-api = "axiomnet.api.server:main"
 axiomnet-mcp = "axiomnet.mcp.server:main"
+axiomnet-demo = "axiomnet.demo:main"
 
 [tool.setuptools.packages.find]
 include = ["axiomnet*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
